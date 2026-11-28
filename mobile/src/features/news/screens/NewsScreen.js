@@ -79,7 +79,7 @@ export default function NewsScreen() {
   const [type, setType] = useState('All');
   const [attn, setAttn] = useState('All');
   const [filterOpen, setFilterOpen] = useState(false);
-  const { news, loading } = useMarketNews();   // live from the backend, or the saved copy; skeleton until one of them answers
+  const { news, loading, refresh } = useMarketNews();   // live from the backend, or the saved copy; skeleton until one of them answers
 
   const rows = useMemo(
     () => news.filter((n) => TYPE_RULES[type](n) && (attn === 'All' || n.relevance === attn)).sort((a, b) => RANK[a.relevance] - RANK[b.relevance]),
@@ -97,7 +97,9 @@ export default function NewsScreen() {
       ) : (
         <>
           <T v="caption" muted style={{ marginBottom: 12 }}>Showing {rows.length} stor{rows.length === 1 ? 'y' : 'ies'}{type !== 'All' ? ` · ${type}` : ''}{attn !== 'All' ? ` · ${attn} impact` : ''}</T>
-          {rows.length === 0 ? (
+          {news.length === 0 ? (
+            <Empty icon="wifi-off" title="No news right now" body="Stories couldn't be loaded from the news feed. Check your connection and try again." action="Try again" onAction={refresh} />
+          ) : rows.length === 0 ? (
             <Empty icon="file-text" title="No stories match these filters" body="Try a different type or impact level." action="Reset filters" onAction={reset} />
           ) : (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>

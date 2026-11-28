@@ -4,7 +4,9 @@ import { colors as c, useMode } from '../../../theme/tokens';
 import { T, Icon } from '../../../components/ui';
 import GeoMap from './GeoMap';
 import { regionCollection } from '../data/regions';
-import { mapCategories, mapEvents } from '../../../mocks/mock';
+import { mapCategories } from '../data/categories';
+import { mapEventsFrom } from '../data/fromCalendar';
+import { useEconomicCalendar } from '../../calendar/hooks/useEconomicCalendar';
 
 const catIcon = Object.fromEntries(mapCategories.map((m) => [m.key, m.icon]));
 
@@ -14,7 +16,9 @@ const catIcon = Object.fromEntries(mapCategories.map((m) => [m.key, m.icon]));
  */
 export default function MapPreview({ height = 380, onOpen }) {
   const mode = useMode();
-  const regions = useMemo(() => regionCollection(mapEvents), []);
+  const { events: calendar } = useEconomicCalendar();
+  const mapEvents = useMemo(() => mapEventsFrom(calendar), [calendar]);
+  const regions = useMemo(() => regionCollection(mapEvents), [mapEvents]);
   const overlay = c.overlay; // follows light/dark
 
   return (

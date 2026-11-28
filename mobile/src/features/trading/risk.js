@@ -1,5 +1,37 @@
-// Shared position maths. Simulated: dollars gained or lost per 1.0 of price movement, per 1 unit of size.
-export const vpu = (a) => (a.cat === 'Forex' ? (a.sym.startsWith('USD/') ? 100000 / a.price : 100000) : a.sym === 'XAU/USD' ? 100 : a.sym === 'WTI' ? 1000 : 1);
+// Shared position maths. Same rule as backend/services/journal/src/maths.js.
+import { findAsset } from '../../data/assets';
+
+// Rough USD value of one unit of each currency. ONLY used when no live price is available to
+// convert a cross pair's profit into dollars; live prices always win.
+const USD_PER_UNIT_FALLBACK = {
+  EUR: 1.08, GBP: 1.27, AUD: 0.66, NZD: 0.6, CAD: 0.73, CHF: 1.13, JPY: 0.0067, ZAR: 0.055, MXN: 0.055, TRY: 0.029,
+  SEK: 0.095, NOK: 0.093, DKK: 0.145, PLN: 0.25, CZK: 0.043, HUF: 0.0027, SGD: 0.74, HKD: 0.128, CNH: 0.138, INR: 0.012,
+  BRL: 0.18, THB: 0.028, ILS: 0.27,
+};
+const CONTRACT = { 'XAU/USD': 100, 'XAG/USD': 5000, 'XPT/USD': 50, 'XPD/USD': 100, 'XCU/USD': 25000, WTI: 1000 };
+
+/**
+ * Dollars gained or lost per 1.0 of price movement, per 1 unit of size (1 lot = 100,000 of the base
+ * currency for forex). The profit of a forex pair is in its quote currency, so it is converted to USD
+ * with a live rate: USD/QUOTE or QUOTE/USD from pxOf(sym), then the fallback table.
+ */
+function valuePerUnit(sym, cat, price, pxOf) {
+  const s = String(sym || '');
+  if (CONTRACT[s]) return CONTRACT[s];
+  if (cat !== 'Forex') return 1;
+  const [base, quote] = s.split('/');
+  if (quote === 'USD') return 100000;
+  if (base === 'USD') return 100000 / (Number(price) || 1);
+  const direct = pxOf && pxOf(`USD/${quote}`);
+  if (Number.isFinite(direct) && direct > 0) return 100000 / direct;
+  const inverse = pxOf && pxOf(`${quote}/USD`);
+  if (Number.isFinite(inverse) && inverse > 0) return 100000 * inverse;
+  return 100000 * (USD_PER_UNIT_FALLBACK[quote] || 1);
+}
+
+const livePx = (sym) => { const x = findAsset(sym); return x && Number.isFinite(x.price) ? x.price : undefined; };
+/** @param a asset; @param ref price to use when the asset has no live price yet (e.g. the entry). */
+export const vpu = (a, ref) => valuePerUnit(a.sym, a.cat, Number.isFinite(a.price) ? a.price : ref, livePx);
 export const sizeDec = (a) => (a.cat === 'Stocks' ? 0 : a.cat === 'Indices' ? 1 : a.cat === 'Crypto' ? 3 : 2);
 export const sizeUnit = (a) => (a.cat === 'Stocks' ? 'shares' : a.cat === 'Indices' ? 'contracts' : a.cat === 'Crypto' ? 'units' : 'lots');
 
@@ -24,3 +56,13 @@ export function positionMoney(a, p, base) {
   const reward = ok ? Math.abs(p.target - p.entry) * size * v : 0;
   return { size: ok ? size : 0, risk, reward, riskPct: base ? (risk / base) * 100 : 0, rr: risk > 0 ? reward / risk : 0 };
 }
+
+/**
+ * The risk per trade that applies to a strategy: its own limit if one was set (by you, or by telling the mentor
+ * "I risk 2% on this strategy"), otherwise the limit in Settings. All of it is a percent of the risk base.
+ */
+export const riskLimitFor = (settings, strategies, strategyName) => {
+  const s = (strategies || []).find((x) => x.name === strategyName);
+  const own = Number(s && s.riskPct);
+  return Number.isFinite(own) && own > 0 ? own : Number(settings && settings.maxRisk) || 1;
+};

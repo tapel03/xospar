@@ -7,7 +7,9 @@ import FilterSheet, { FilterButton } from '../../../components/sheet/FilterSheet
 import GeoMap from '../components/GeoMap';
 import { HOME } from '../components/mapStyle';
 import { regionCollection } from '../data/regions';
-import { mapCategories, mapEvents } from '../../../mocks/mock';
+import { mapCategories } from '../data/categories';
+import { mapEventsFrom } from '../data/fromCalendar';
+import { useEconomicCalendar } from '../../calendar/hooks/useEconomicCalendar';
 
 const catIcon = Object.fromEntries(mapCategories.map((m) => [m.key, m.icon]));
 const keyByLabel = Object.fromEntries(mapCategories.map((m) => [m.label, m.key]));
@@ -26,8 +28,10 @@ export default function EventsMapScreen() {
   const [full, setFull] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
 
-  // The map always shows the last 24 hours.
-  const events = useMemo(() => mapEvents.filter((e) => e.window === '24h' && cats.includes(e.cat) && impacts.includes(e.severity)), [cats, impacts]);
+  // This week's scheduled releases from the economic calendar, from 24 hours ago onwards.
+  const { events: calendar, loading } = useEconomicCalendar();
+  const all = useMemo(() => mapEventsFrom(calendar), [calendar]);
+  const events = useMemo(() => all.filter((e) => cats.includes(e.cat) && impacts.includes(e.severity)), [all, cats, impacts]);
   const regions = useMemo(() => regionCollection(events), [events]);
 
   const openEvent = (e) => { setSel(e); setFull(false); setOpen(true); };
@@ -55,7 +59,7 @@ export default function EventsMapScreen() {
           <Row style={{ justifyContent: 'space-between' }}>
             <View>
               <T v="h1">Events map</T>
-              <T v="caption" muted>Last 24 hours · {events.length} event{events.length === 1 ? '' : 's'}</T>
+              <T v="caption" muted>{loading && !all.length ? 'Loading this week\'s releases…' : !all.length ? 'Calendar not available right now' : `Last 24h and this week · ${events.length} release${events.length === 1 ? '' : 's'}`}</T>
             </View>
             <FilterButton count={activeFilters} onPress={() => setFilterOpen(true)} />
           </Row>
@@ -88,7 +92,7 @@ export default function EventsMapScreen() {
         footer={sel ? (
           <Row style={{ flexWrap: 'wrap' }}>
             <Button small icon="bar-chart" label="View chart" onPress={() => after(() => nav.navigate('AssetDetail', { sym: sel.chartSym }))} />
-            <Button small variant="secondary" icon="message-square" label="Ask mentor" onPress={() => after(() => nav.navigate('Main', { tab: 'mentor', prompt: 'Which events could affect my watchlist?', ts: Date.now() }))} />
+            <Button small variant="secondary" icon="message-square" label="Ask mentor" onPress={() => after(() => nav.navigate('Main', { tab: 'mentor', prompt: `How could ${sel.title} (${sel.time}) affect my watchlist?`, ts: Date.now() }))} />
             <Button small variant="ghost" label={full ? 'Less detail' : 'Full event detail'} onPress={() => setFull(!full)} />
           </Row>
         ) : null}
@@ -118,9 +122,10 @@ export default function EventsMapScreen() {
               <Row style={{ flexWrap: 'wrap' }} gap={6}>{sel.affected.map((a) => <Badge key={a} kind="neutral" label={a} />)}</Row>
             </View>
 
+            {sel.about ? <T v="small">{sel.about}</T> : null}
             {sel.updates.length ? (
               <View style={{ gap: 4 }}>
-                <T v="label">Latest updates</T>
+                <T v="label">Figures</T>
                 {sel.updates.map((u) => <T key={u} v="small" muted>{u}</T>)}
               </View>
             ) : null}

@@ -24,9 +24,8 @@ export function seedUser(db, userId, { sample }) {
   db.kv.set(userId, 'settings', { ...DEFAULT_SETTINGS, ...(sample ? { startingBalance: 47380.04 } : {}) });
   db.kv.set(userId, 'profile', DEFAULT_PROFILE);
   db.kv.set(userId, 'watchlist', DEFAULT_WATCHLIST);
-  // Strategies are useful templates even without the sample journal.
-  SAMPLE.strategies.forEach((s, i) => db.docs.put(userId, 'strategies', s, Date.now() - i));
-  if (!sample) return;
+  if (!sample) return;   // production: a new account starts empty
+  SAMPLE.strategies.forEach((s, i) => db.docs.put(userId, 'strategies', { ...s, sample: true }, Date.now() - i));
 
   const now = Date.now();
   const ref = now - 24 * 3600_000;   // newest sample trade closed yesterday
@@ -44,4 +43,3 @@ export function seedUser(db, userId, { sample }) {
   }, now);
 }
 
-export const TRADE_CONTEXT = SAMPLE.tradeContext;

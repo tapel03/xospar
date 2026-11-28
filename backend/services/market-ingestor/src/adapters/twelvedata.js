@@ -28,15 +28,87 @@ export function normalizeTwelveQuote(providerSymbol, raw) {
   };
 }
 
-export function createTwelveData(cfg) {
+const UTC_DAY = 86400000;
+
+/**
+ * Counts the credits spent against Twelve Data's two limits: per minute and per day (the free Basic plan is
+ * 8 a minute and 800 a day; every symbol in a request costs 1). Polling asks the ledger before it spends, so
+ * the plan is never exceeded and the day's credits are not gone in half an hour.
+ * perMinute / perDay of 0 mean "no limit" (paid plans have no daily cap).
+ */
+export function createCreditLedger({ perMinute = 8, perDay = 800, now = Date.now } = {}) {
+  let spent = [];                       // { t, n } inside the last 60 s
+  let day = { key: '', used: 0 };
+  let pausedUntil = 0, pausedWhy = '';
+  const dayKey = (t) => new Date(t).toISOString().slice(0, 10);
+  const roll = (t) => {
+    spent = spent.filter((e) => t - e.t < 60000);
+    if (day.key !== dayKey(t)) day = { key: dayKey(t), used: 0 };
+  };
+  const minuteUsed = () => spent.reduce((a, e) => a + e.n, 0);
+  return {
+    spend(n) { const t = now(); roll(t); spent.push({ t, n }); day.used += n; },
+    /** A request the provider refused cost nothing: give its credits back so the counters stay true. */
+    refund(n) {
+      const t = now(); roll(t);
+      let left = n;
+      for (let i = spent.length - 1; i >= 0 && left > 0; i--) { const take = Math.min(spent[i].n, left); spent[i].n -= take; left -= take; }
+      spent = spent.filter((e) => e.n > 0);
+      day.used = Math.max(0, day.used - n);
+    },
+    /** How many symbols an on-demand request (a snapshot) may carry right now without breaking either limit. */
+    remaining() {
+      const t = now(); roll(t);
+      if (pausedUntil > t) return 0;
+      const room = [perMinute ? perMinute - minuteUsed() : Infinity, perDay ? perDay - day.used : Infinity];
+      return Math.max(0, Math.min(...room));
+    },
+    /** Polling keeps a share back for charts and the mentor, which spend credits on demand. */
+    check(n) {
+      const t = now(); roll(t);
+      if (pausedUntil > t) return { ok: false, waitMs: pausedUntil - t, reason: pausedWhy };
+      const pollMin = perMinute ? Math.max(1, perMinute - Math.floor(perMinute * 0.25)) : 0;
+      const pollDay = perDay ? Math.floor(perDay * 0.7) : 0;
+      if (pollDay && day.used + n > pollDay) return { ok: false, waitMs: Math.max(1000, UTC_DAY - (t % UTC_DAY)), reason: 'day' };
+      if (pollMin && minuteUsed() + n > pollMin) {
+        const oldest = spent[0];
+        return { ok: false, waitMs: Math.max(500, oldest ? oldest.t + 60000 - t + 250 : 1000), reason: 'minute' };
+      }
+      return { ok: true, waitMs: 0 };
+    },
+    /** The provider said no (HTTP 429 or an error body): stop until the limit resets. */
+    blocked(message) {
+      const t = now();
+      const daily = /\b(day|daily)\b/i.test(String(message));
+      pausedUntil = t + (daily ? Math.max(1000, UTC_DAY - (t % UTC_DAY)) : 61000);
+      pausedWhy = daily ? 'day' : 'minute';
+    },
+    usage() {
+      const t = now(); roll(t);
+      return { creditsPerMinute: perMinute || null, usedLastMinute: minuteUsed(), creditsPerDay: perDay || null, usedToday: day.used, pausedUntil: pausedUntil > t ? new Date(pausedUntil).toISOString() : null, pausedWhy: pausedUntil > t ? pausedWhy : null };
+    },
+  };
+}
+
+export function createTwelveData(cfg, deps = {}) {
   const enabled = Boolean(cfg.key);
+  const request = deps.fetch || fetchJson;
+  const ledger = createCreditLedger({ perMinute: cfg.creditsPerMinute ?? 8, perDay: cfg.creditsPerDay ?? 800, now: deps.now });
 
   async function get(path, params) {
     if (!enabled) throw new UpstreamError('Twelve Data API key not configured', { provider: 'twelvedata' });
     const qs = new URLSearchParams({ ...params, apikey: cfg.key });
-    const data = await fetchJson(`${cfg.baseUrl}${path}?${qs}`, { provider: 'twelvedata' });
+    const cost = Math.max(1, String(params.symbol || '').split(',').filter(Boolean).length);
+    ledger.spend(cost);
+    let data;
+    try { data = await request(`${cfg.baseUrl}${path}?${qs}`, { provider: 'twelvedata' }); }
+    catch (err) { ledger.refund(cost); if (err.status === 429) ledger.blocked(err.message); throw err; }
     // Twelve Data answers HTTP 200 for logical errors (bad symbol, exhausted quota...).
-    if (data && data.status === 'error') throw new UpstreamError(data.message || 'Twelve Data request failed', { provider: 'twelvedata', status: data.code });
+    if (data && data.status === 'error') {
+      ledger.refund(cost);
+      if (Number(data.code) === 429) ledger.blocked(data.message);
+      throw new UpstreamError(data.message || 'Twelve Data request failed', { provider: 'twelvedata', status: data.code });
+    }
     return data;
   }
 
@@ -64,19 +136,36 @@ export function createTwelveData(cfg) {
    * Returns stop().
    */
   function startPolling({ getSymbols, chunkSize = cfg.chunkSize, intervalMs = cfg.pollIntervalMs, onUpdate, onError }) {
-    let i = 0, stopped = false, timer = null;
+    let i = 0, stopped = false, timer = null, reported = '';
+    // A chunk can never be bigger than what one minute allows, or it would never be sent.
+    const perMinute = cfg.creditsPerMinute ?? 8;
+    const size = Math.max(1, perMinute ? Math.min(chunkSize, perMinute - Math.floor(perMinute * 0.25)) : chunkSize);
     const tick = async () => {
       if (stopped) return;
-      const chunks = chunk(getSymbols(), chunkSize);
+      let delay = intervalMs;
+      const chunks = chunk(getSymbols(), size);
       if (chunks.length) {
-        const symbols = chunks[i % chunks.length]; i += 1;
-        try { onUpdate?.(await fetchQuotes(symbols)); } catch (err) { onError?.(err); }
+        const symbols = chunks[i % chunks.length];
+        const gate = ledger.check(symbols.length);
+        if (gate.ok) {
+          i += 1; reported = '';
+          try { onUpdate?.(await fetchQuotes(symbols)); } catch (err) { onError?.(err); }
+        } else {
+          // Out of credits for now: say so once, then wait exactly until they are back.
+          if (gate.reason !== reported) {
+            reported = gate.reason;
+            onError?.(new UpstreamError(gate.reason === 'day'
+              ? 'Twelve Data daily credit limit reached. Prices stay as they were until it resets at 00:00 UTC (or use a paid plan).'
+              : 'Twelve Data per-minute credit limit reached. Waiting for it to reset.', { provider: 'twelvedata', status: 429 }));
+          }
+          delay = gate.waitMs;
+        }
       }
-      if (!stopped) timer = setTimeout(tick, intervalMs);
+      if (!stopped) timer = setTimeout(tick, delay);
     };
     tick();
     return () => { stopped = true; clearTimeout(timer); };
   }
 
-  return { name: 'twelvedata', enabled, fetchQuotes, fetchTimeSeries, startPolling };
+  return { name: 'twelvedata', enabled, fetchQuotes, fetchTimeSeries, startPolling, usage: () => ledger.usage(), snapshotBudget: () => ledger.remaining() };
 }

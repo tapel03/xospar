@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { View, Pressable, Text } from 'react-native';
 import { colors as c, themed } from '../theme/tokens';
 import { T, Row, Card, Badge, Button, Icon, AITag, MyAlertTag, money, signed } from './ui';
-import { fmtPrice } from '../mocks/mock';
+import { fmtPrice } from '../data/assets';
 
 export const EdgeBadge = ({ edge }) =>
   edge === 'yes' ? <Badge kind="pass" label="On edge" /> : edge === 'partial' ? <Badge kind="warn" label="Partial" /> : <Badge kind="fail" label="Off edge" />;

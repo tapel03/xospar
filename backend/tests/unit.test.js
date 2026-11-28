@@ -123,3 +123,26 @@ test('quota counts down, refuses, and refunds', () => {
   assert.equal(q.consume('a'), 1); assert.equal(q.consume('a'), 0); assert.equal(q.consume('a'), -1);
   q.refund('a'); assert.equal(q.consume('a'), 0);
 });
+
+test('correlation from real candle returns', async () => {
+  const { correlationMatrix, pearson, returnsByTime } = await import('../services/correlation/src/compute.js');
+  const up = Array.from({ length: 20 }, (_, i) => ({ time: `t${String(i).padStart(2, '0')}`, close: 100 + i + (i % 3) }));
+  const same = up.map((k) => ({ ...k, close: k.close * 2 }));
+  const mirror = up.map((k) => ({ ...k, close: 300 - k.close }));
+  const m = correlationMatrix([up, same, mirror, []]);
+  assert.equal(m[0][1], 1);
+  assert.ok(m[0][2] < -0.9);
+  assert.equal(m[0][3], null);
+  assert.equal(pearson(returnsByTime(up.slice(0, 4)), returnsByTime(same.slice(0, 4))), null);
+});
+
+test('cross pairs are valued in USD', async () => {
+  const { vpu, setPriceLookup } = await import('../services/journal/src/maths.js');
+  assert.equal(vpu('EUR/USD', 1.1), 100000);
+  assert.ok(Math.abs(vpu('USD/JPY', 150) - 666.67) < 0.01);
+  setPriceLookup((s) => ({ 'USD/JPY': 160 })[s]);
+  assert.equal(vpu('EUR/JPY', 170), 625);           // 100000 JPY at 160 per USD
+  setPriceLookup(() => undefined);
+  assert.ok(vpu('GBP/CHF', 1.12) > 100000);         // CHF worth more than a dollar: fallback table
+  assert.equal(vpu('XAG/USD', 30), 5000);
+});

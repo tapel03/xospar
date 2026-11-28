@@ -31,6 +31,12 @@ paths:
     post:
       summary: Chat with the market, asset or mentor assistant
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [messages], properties: { messages: { type: array, maxItems: 20, items: { type: object, properties: { role: { type: string, enum: [user, assistant] }, text: { type: string, maxLength: 4000 } } } }, persona: { type: string, enum: [market, asset, mentor] }, context: { type: object, properties: { symbol: { type: string } } } } } } } }
-      responses: { '200': { description: "{ reply, provider, remaining }" }, '400': { description: invalid request }, '429': { description: quota_exceeded }, '503': { description: ai_unconfigured } }
+      description: Providers are tried in AI_PROVIDER_ORDER; when one fails or is out of tokens the next answers. `provider` says which one did.
+      responses: { '200': { description: "{ reply, provider, remaining }" }, '400': { description: invalid request }, '429': { description: quota_exceeded }, '502': { description: ai_upstream (every provider failed) }, '503': { description: ai_unconfigured } }
   /v1/ai/status:
-    get: { summary: Which AI providers are configured, responses: { '200': { description: OK } } }
+    get: { summary: "Configured AI providers in fallback order: { providers: [name], detail: [{ name, benchedUntil }] }", responses: { '200': { description: OK } } }
+  /v1/correlation:
+    get:
+      summary: Correlation matrix from real candle returns. Built in the background; poll while status is 'building'.
+      parameters: [ { name: period, in: query, schema: { type: string, enum: ['1D', '7D', '30D', '90D', '1Y'], default: '30D' } } ]
+      responses: { '200': { description: "{ status: 'building', progress } | { status: 'ready', symbols, available, matrix, updatedAt }" }, '400': { description: bad_period } }

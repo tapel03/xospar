@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import * as M from '../mocks/mock';
+import { assetBy, fmtPrice } from '../data/assets';
 import { vpu } from '../features/trading/risk';
 import { featureFlags } from './config';
 import { userApi } from '../services/userApi';
@@ -22,45 +22,37 @@ const Ctx = createContext(null);
  * `ready` turns true once there is something to show (the snapshot, or the server's answer). Screens show
  * skeletons until then.
  *
- * If the backend cannot be reached the app runs on the saved snapshot (or the bundled sample data when
- * there is none), and nothing new is saved (sync.status === 'offline').
+ * If the backend cannot be reached the app runs on the saved snapshot (or starts empty when there is
+ * none), and changes are not saved to the server (sync.status === 'offline').
+ *
+ * Deleted alerts and dismissed notifications are not removed straight away: they get a deletedAt time and stay
+ * recoverable for settings.keepDeletedDays days (default 30), then they are removed for good.
  */
 
 // Default Markets list. The user edits this from the pen on the Markets screen.
 const DEFAULT_MARKETS = ['EUR/USD', 'GBP/USD', 'USD/JPY', 'USD/CAD', 'XAU/USD'];
 
-// Offline only: simulated broker positions and past chats.
-const SEED_POSITIONS = [
-  { id: 'p1', asset: null, sym: 'EURCHF', dir: 'Short', size: 0.06, entry: 0.93074, price: 0.92611, dec: 5, pnl: 33.71 },
-  { id: 'p2', asset: null, sym: 'CADJPY', dir: 'Long', size: 0.12, entry: 111.441, price: 111.742, dec: 3, pnl: 22.86 },
-];
-const SEED_CHATS = [
-  {
-    id: 'c1', title: 'What mistakes am I repeatedly making?', updated: 'Yesterday',
-    msgs: [
-      { role: 'user', text: 'What mistakes am I repeatedly making?', files: [] },
-      { role: 'ai', text: 'Two patterns show up repeatedly in your last 25 trades.', bullets: ['Fair Value Gap entries: 4 trades, 1 win, −3.0R total. None of your strategies include FVG setups.', 'Trading after a loss: 3 trades opened within 10 minutes of a stop-out, all off-edge, −2.6R.'] },
-    ],
-  },
-];
-// password is only ever kept in memory on the device; the server never receives it.
-const SEED_ACCOUNTS = [
-  { id: 'acc1', platform: 'MT5', nickname: 'Main account', login: '5012345', server: 'Broker-Demo', mode: 'Investor', status: 'Connected', lastSync: '2 min ago', password: 'seeded' },
-];
 const DEFAULT_PROFILE = {
-  markets: ['Forex', 'Commodities'], style: 'Day trading',
-  name: 'Mpho', displayName: 'Mpho', email: 'mpho@example.com', phone: '', country: 'South Africa',
-  timezone: 'SAST (UTC+2)', status: 'Active trader', experience: 'Intermediate',
+  markets: [], style: '',
+  name: '', displayName: '', email: '', phone: '', country: '',
+  timezone: '', status: 'Active trader', experience: '',
 };
+// Before the first journal trade there is nothing to sum, so every figure is zero.
+const EMPTY_ACCOUNT = { equity: 0, balance: 0, floating: 0, day: 0, week: 0, month: 0, drawdown: 0, winRate: 0, profitFactor: 0 };
 const DEFAULT_SETTINGS = {
   hardRule: false, mentorIntensity: 'Balanced', tradeWarnings: true, preTradeChecks: true,
   marketAlerts: true, newsAlerts: true, eventAlerts: true,
   maxDailyLoss: 3, maxRisk: 1, maxPositions: 3, maxCorrelated: 2,
   language: 'English', plan: 'Pro', savePasswords: true,
+  keepDeletedDays: 30,
 };
 
 const SNAPSHOT_KEY = 'snapshot';
 const SNAPSHOT_VERSION = 1;
+const DAY = 86400000;
+
+/** Whole days left before a deleted item is removed for good. */
+export const daysLeft = (deletedAt, keepDays) => Math.max(0, Math.ceil((deletedAt + keepDays * DAY - Date.now()) / DAY));
 
 /* ---------------- labels made from server timestamps ---------------- */
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -91,25 +83,25 @@ function withTradeLabel(t) {
   const d = new Date(t.closedAt || t.openedAt || t.createdAt || Date.now());
   return { ...t, date: `${dayMon(d)} ${hm(d)}` };
 }
-const fmtCurrent = (sym) => { try { return M.fmtPrice(sym, M.assetBy(sym).price); } catch { return '—'; } };
+const fmtCurrent = (sym) => fmtPrice(sym, assetBy(sym).price);
 const withAlertLabels = (a) => ({ ...a, current: fmtCurrent(a.asset), created: a.created || createdLabel(a.createdAt) });
 const withNoteLabel = (n) => ({ ...n, time: whenLabel(n.createdAt) || n.time || '' });
 const withChatLabel = (ch) => ({ ...ch, updated: ch.updatedAt ? (whenLabel(ch.updatedAt).includes(':') ? 'Today' : whenLabel(ch.updatedAt)) : ch.updated || 'Just now' });
 const withHistoryLabel = (h) => ({ ...h, date: h.ts ? `${dayMon(new Date(h.ts))} ${hm(new Date(h.ts))}` : h.date });
 
 export function StoreProvider({ children }) {
-  const [alerts, setAlerts] = useState(M.alerts);
-  const [alertHistory, setAlertHistory] = useState(M.alertHistory);
-  const [trades, setTradesState] = useState(M.trades);
-  const [positions, setPositions] = useState(SEED_POSITIONS);
-  const [account, setAccount] = useState(M.account);
-  const [analytics, setAnalytics] = useState(null);   // null = use the sample analytics
+  const [alerts, setAlerts] = useState([]);
+  const [alertHistory, setAlertHistory] = useState([]);
+  const [trades, setTradesState] = useState([]);
+  const [positions, setPositions] = useState([]);
+  const [account, setAccount] = useState(EMPTY_ACCOUNT);
+  const [analytics, setAnalytics] = useState(null);   // null = not loaded yet
   const [marketList, setMarketList] = useState(DEFAULT_MARKETS);
-  const [strategies, setStrategies] = useState(M.strategies);
-  const [chats, setChatsState] = useState(SEED_CHATS);
+  const [strategies, setStrategies] = useState([]);
+  const [chats, setChatsState] = useState([]);
   const [activeChatId, setActiveChatId] = useState(null);
-  const [accounts, setAccounts] = useState(SEED_ACCOUNTS);
-  const [notes, setNotes] = useState(M.notifications);
+  const [accounts, setAccounts] = useState([]);
+  const [notes, setNotes] = useState([]);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [profile, setProfileState] = useState(DEFAULT_PROFILE);
   const [user, setUser] = useState(null);
@@ -117,8 +109,10 @@ export function StoreProvider({ children }) {
   const [hydrated, setHydrated] = useState(false);   // the saved copy on the device has been read
   const [hasSaved, setHasSaved] = useState(false);   // ...and there was one
 
+  const keepDays = Number(settings.keepDeletedDays === undefined ? 30 : settings.keepDeletedDays);
+
   const online = sync.status === 'live';
-  // Something real (or deliberately sample) can be shown: saved data, or the server has answered.
+  // Something real can be shown: saved data, or the server has answered (or definitely won't).
   const ready = hydrated && (hasSaved || sync.status !== 'loading');
   const onlineRef = useRef(false);
   onlineRef.current = online;
@@ -163,7 +157,7 @@ export function StoreProvider({ children }) {
     return () => { live = false; };
   }, []);
 
-  // Keep the saved copy up to date while online. Only real server data is saved, never the offline sample data.
+  // Keep the saved copy up to date while online, so the app has the user's data with no internet.
   useEffect(() => {
     if (!online) return undefined;
     const t = setTimeout(() => {
@@ -182,10 +176,12 @@ export function StoreProvider({ children }) {
     setProfileState({ ...me.profile });
     setSettings({ ...DEFAULT_SETTINGS, ...me.settings });
     setMarketList(me.watchlist?.length ? me.watchlist : DEFAULT_MARKETS);
-    const t = (me.trades || []).map(withTradeLabel);
+    // Newest first by when the trade happened (open trades on top), not by when it was saved.
+    const when = (x) => (x.status === 'open' ? Infinity : Number(x.closedAt) || Number(x.openedAt) || Number(x.createdAt) || 0);
+    const t = (me.trades || []).map(withTradeLabel).sort((a, b) => when(b) - when(a));
     tradesRef.current = t; setTradesState(t);
     setPositions(me.positions || []);
-    setAccount(me.account || M.account);
+    setAccount(me.account || EMPTY_ACCOUNT);
     setStrategies(me.strategies || []);
     setAlerts((me.alerts || []).map(withAlertLabels));
     setAlertHistory((me.alertHistory || []).map(withHistoryLabel));
@@ -246,13 +242,14 @@ export function StoreProvider({ children }) {
 
   /** Offline: a trade placed as "Today, open" also becomes a visible open position. */
   const openPositionFrom = (t) => {
-    const a = M.assetBy(t.asset);
+    const a = assetBy(t.asset);
     const size = parseFloat(t.size);
     const sz = isFinite(size) ? size : 0;
     const sign = t.dir === 'Long' ? 1 : -1;
     return {
       id: 'p' + t.id, tradeId: t.id, asset: t.asset, sym: t.asset.replace('/', ''), dir: t.dir, size: sz,
-      entry: t.entry, price: a.price, dec: a.dec, pnl: sign * (a.price - t.entry) * sz * vpu(a),
+      entry: t.entry, price: Number.isFinite(a.price) ? a.price : t.entry, dec: a.dec,
+      pnl: Number.isFinite(a.price) ? sign * (a.price - t.entry) * sz * vpu(a) : 0,
     };
   };
 
@@ -306,7 +303,7 @@ export function StoreProvider({ children }) {
       setTrades(tradesRef.current.map((t) => {
         const p = byTrade[t.id];
         if (!p) return t;
-        const risk$ = Math.abs(t.entry - t.stop) * parseFloat(t.size) * vpu(M.assetBy(t.asset));
+        const risk$ = Math.abs(t.entry - t.stop) * parseFloat(t.size) * vpu(assetBy(t.asset));
         const pnl = Number(p.pnl.toFixed(2));
         return { ...t, date: 'Today, closed', exit: p.price, pnl, r: risk$ > 0 ? Number((pnl / risk$).toFixed(2)) : 0 };
       }));
@@ -364,12 +361,48 @@ export function StoreProvider({ children }) {
   const alertOps = crud('alerts', setAlerts, withAlertLabels);
   const strategyOps = crud('strategies', setStrategies);
 
-  const notifications = notes;
+  /* ---------------- recently deleted: alerts and notifications ---------------- */
+
+  const trashOps = (coll, setter) => ({
+    trash: (id) => {
+      if (keepDays === 0) { setter((p) => p.filter((x) => x.id !== id)); save(() => userApi.remove(coll, id)); return; }
+      const at = Date.now();
+      setter((p) => p.map((x) => (x.id === id ? { ...x, deletedAt: at } : x)));
+      save(() => userApi.update(coll, id, { deletedAt: at }));
+    },
+    restore: (id) => {
+      setter((p) => p.map((x) => (x.id === id ? { ...x, deletedAt: null } : x)));
+      save(() => userApi.update(coll, id, { deletedAt: null }));
+    },
+    purge: (id) => { setter((p) => p.filter((x) => x.id !== id)); save(() => userApi.remove(coll, id)); },
+  });
+  const alertTrash = trashOps('alerts', setAlerts);
+  const noteTrash = trashOps('notifications', setNotes);
+
+  // Anything deleted longer ago than the keep period is removed for good.
+  useEffect(() => {
+    const cutoff = Date.now() - keepDays * DAY;
+    const old = (x) => x.deletedAt && x.deletedAt <= cutoff;
+    const oldAlerts = alerts.filter(old);
+    const oldNotes = notes.filter(old);
+    if (!oldAlerts.length && !oldNotes.length) return;
+    if (oldAlerts.length) setAlerts((p) => p.filter((x) => !old(x)));
+    if (oldNotes.length) setNotes((p) => p.filter((x) => !old(x)));
+    save(() => Promise.all([
+      ...oldAlerts.map((x) => userApi.remove('alerts', x.id)),
+      ...oldNotes.map((x) => userApi.remove('notifications', x.id)),
+    ]));
+  }, [alerts, notes, keepDays, save]);
+
+  const liveAlerts = alerts.filter((a) => !a.deletedAt);
+  const deletedAlerts = alerts.filter((a) => a.deletedAt).sort((a, b) => b.deletedAt - a.deletedAt);
+  const notifications = notes.filter((n) => !n.deletedAt);
+  const deletedNotifications = notes.filter((n) => n.deletedAt).sort((a, b) => b.deletedAt - a.deletedAt);
 
   const value = {
     // state
-    user, sync, ready, alerts, alertHistory, trades, positions, account, analytics, settings, profile, marketList, strategies,
-    chats, activeChatId, accounts, notifications,
+    user, sync, ready, alerts: liveAlerts, deletedAlerts, alertHistory, trades, positions, account, analytics, settings, profile, marketList, strategies,
+    chats, activeChatId, accounts, notifications, deletedNotifications, keepDays,
     // session
     reload: boot,
     // journal
@@ -391,9 +424,24 @@ export function StoreProvider({ children }) {
     removeMarket: (sym) => setMarketList((p) => { const n = p.filter((x) => x !== sym); save(() => userApi.putWatchlist(n)); return n; }),
     // mentor
     setChats, setActiveChatId,
-    // notifications
-    dismissNotification: (id) => { setNotes((p) => p.filter((n) => n.id !== id)); save(() => userApi.remove('notifications', id)); },
-    dismissAllNotifications: () => { setNotes([]); save(() => userApi.clear('notifications')); },
+    // notifications (dismissed ones stay recoverable for keepDays)
+    dismissNotification: noteTrash.trash,
+    restoreNotification: noteTrash.restore,
+    purgeNotification: noteTrash.purge,
+    dismissAllNotifications: () => {
+      if (keepDays === 0) { setNotes((p) => p.filter((n) => n.deletedAt)); save(() => userApi.clear('notifications')); return; }
+      const at = Date.now();
+      const live = notes.filter((n) => !n.deletedAt);
+      setNotes((p) => p.map((n) => (n.deletedAt ? n : { ...n, deletedAt: at })));
+      save(() => Promise.all(live.map((n) => userApi.update('notifications', n.id, { deletedAt: at }))));
+    },
+    emptyTrash: () => {
+      const a = alerts.filter((x) => x.deletedAt);
+      const n = notes.filter((x) => x.deletedAt);
+      setAlerts((p) => p.filter((x) => !x.deletedAt));
+      setNotes((p) => p.filter((x) => !x.deletedAt));
+      save(() => Promise.all([...a.map((x) => userApi.remove('alerts', x.id)), ...n.map((x) => userApi.remove('notifications', x.id))]));
+    },
     // broker accounts (password stays on the device)
     addAccount: (a) => {
       const id = 'acc' + Date.now();
@@ -424,10 +472,12 @@ export function StoreProvider({ children }) {
       await saveToken(null);
       await boot();
     },
-    // alerts and strategies
+    // alerts (deleted ones stay recoverable for keepDays) and strategies
     addAlert: (a) => alertOps.add({ id: 'a' + Date.now(), status: 'active', ...a }),
     updateAlert: alertOps.update,
-    removeAlert: alertOps.remove,
+    removeAlert: alertTrash.trash,
+    restoreAlert: alertTrash.restore,
+    purgeAlert: alertTrash.purge,
     addStrategy: (s) => { setStrategies((p) => [...p, s]); save(() => userApi.create('strategies', s)); },
     updateStrategy: strategyOps.update,
     removeStrategy: strategyOps.remove,

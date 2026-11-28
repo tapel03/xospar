@@ -1,11 +1,14 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Pressable, Text, TextInput, KeyboardAvoidingView } from 'react-native';
 import Svg, { Line as SvgLine, Rect as SvgRect } from 'react-native-svg';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { colors as c, themed } from '../theme/tokens';
 import { T, Icon, Mark, LogoText, Row, Sheet, useLayout, useKeyboard, s as ui } from '../components/ui';
-import { assets, mapEvents, fmtPrice } from '../mocks/mock';
+import { assets, fmtPrice } from '../data/assets';
+import { useEconomicCalendar } from '../features/calendar/hooks/useEconomicCalendar';
+import { aiApi } from '../features/chat/aiApi';
+import { featureFlags } from '../app/config';
 import { useStore } from '../app/store';
 
 /** Two forex candles side by side: one solid, one hollow. Used as the Markets icon. */
@@ -34,6 +37,7 @@ export const NAV = [
   { key: 'alerts', label: 'Alerts', icon: 'bell' },
   { key: 'analytics', label: 'Analytics', icon: 'pie-chart' },
   { key: 'calendar', label: 'Calendar', icon: 'calendar' },
+  { key: 'economics', label: 'Economics', icon: 'compass' },
   { key: 'settings', label: 'Settings', icon: 'settings' },
 ];
 const MOBILE = [
@@ -75,7 +79,8 @@ const norm = (x) => String(x).toLowerCase().replace(/[\/\s\-_.]/g, '');
 /** Search across assets, your trades, map events and app pages. */
 function SearchSheet({ visible, onClose, onSelect }) {
   const nav = useNavigation();
-  const { trades } = useStore();
+  const { trades, marketList } = useStore();
+  const { events: calendar } = useEconomicCalendar();
   const [q, setQ] = useState('');
   const query = norm(q);
 
@@ -85,10 +90,13 @@ function SearchSheet({ visible, onClose, onSelect }) {
     const pages = NAV.map((n) => ({ key: `p-${n.key}`, icon: n.icon, title: n.label, sub: 'Page', fn: () => onSelect(n.key) }));
     if (!query) return [{ title: 'Pages', items: pages }];
     const hit = (...parts) => norm(parts.join(' ')).includes(query);
+    const rank = (a) => (marketList.includes(a.sym) ? 0 : norm(a.sym).startsWith(query) ? 1 : 2);
     const out = [
       {
         title: 'Markets',
-        items: assets.filter((a) => hit(a.sym, a.name, a.cat)).slice(0, 6).map((a) => ({
+        items: assets.filter((a) => hit(a.sym, a.name, a.cat))
+          // Your own markets first, then symbols that start with what you typed, then the rest.
+          .sort((x, y) => rank(x) - rank(y)).slice(0, 6).map((a) => ({
           key: `a-${a.sym}`, icon: 'candles', title: a.sym.replace('/', ''), sub: `${a.name} · ${a.cat}`, right: fmtPrice(a.sym, a.price),
           fn: () => nav.navigate('AssetDetail', { sym: a.sym }),
         })),
@@ -102,15 +110,15 @@ function SearchSheet({ visible, onClose, onSelect }) {
       },
       {
         title: 'Events',
-        items: mapEvents.filter((e) => hit(e.title, e.location, e.affected.join(' '))).slice(0, 6).map((e) => ({
-          key: `e-${e.id}`, icon: 'map-pin', title: e.title, sub: `${e.location} · ${e.time}`,
-          fn: () => nav.navigate('Main', { tab: 'map', ts: Date.now() }),
+        items: calendar.filter((e) => hit(e.label, e.ccy || e.tag, (e.affects || []).join(' '))).slice(0, 6).map((e) => ({
+          key: `e-${e.id}`, icon: 'calendar', title: e.label, sub: `${e.ccy || e.tag} · ${e.day} ${e.time} · ${e.impact}`,
+          fn: () => onSelect('calendar'),
         })),
       },
       { title: 'Pages', items: pages.filter((p) => hit(p.title)).slice(0, 6) },
     ];
     return out.filter((g) => g.items.length);
-  }, [query, trades]);
+  }, [query, trades, calendar, marketList]);
 
   return (
     <Sheet visible={visible} onClose={() => { setQ(''); onClose(); }} title="Search">
@@ -131,7 +139,7 @@ function SearchSheet({ visible, onClose, onSelect }) {
       </Row>
 
       {groups.length === 0 ? (
-        <T v="small" muted>Nothing matches "{q}". Try a symbol like EURUSD, a trade ID like T-0148, or an event like ECB.</T>
+        <T v="small" muted>Nothing matches "{q}". Try a symbol like EURUSD, a trade ID, or an event like CPI.</T>
       ) : groups.map((g) => (
         <View key={g.title} style={{ gap: 6 }}>
           <T v="label" muted>{g.title}</T>
@@ -155,9 +163,21 @@ function SearchSheet({ visible, onClose, onSelect }) {
   );
 }
 
+// Whether the server has an AI provider, checked once per session.
+let aiStatus = null;
+function useMentorStatus() {
+  const [st, setSt] = useState(aiStatus);
+  useEffect(() => {
+    if (aiStatus || !featureFlags.useBackend) return;
+    aiApi.status().then((r) => { aiStatus = (r?.providers || []).length ? 'ready' : 'off'; setSt(aiStatus); }).catch(() => setSt('unknown'));
+  }, []);
+  return st;
+}
+
 function TopBar({ onSelect }) {
   const nav = useNavigation();
   const { wide } = useLayout();
+  const mentor = useMentorStatus();
   const { notifications } = useStore();
   const [searching, setSearching] = useState(false);
   const count = notifications.length;
@@ -171,7 +191,8 @@ function TopBar({ onSelect }) {
         </Pressable>
       ) : null}
       <View style={{ flex: 1 }} />
-      {wide ? <View style={st.pill}><T v="caption">✦ Mentor ready</T></View> : null}
+      {wide && mentor === 'ready' ? <View style={st.pill}><T v="caption">✦ Mentor ready</T></View> : null}
+      {wide && mentor === 'off' ? <View style={st.pill}><T v="caption" muted>Mentor not set up</T></View> : null}
       {!wide ? <Pressable onPress={() => setSearching(true)} style={st.iconBtn} accessibilityLabel="Search"><Icon name="search" /></Pressable> : null}
       <Pressable onPress={() => nav.navigate('Notifications')} style={st.iconBtn} accessibilityLabel={count ? `Notifications, ${count} waiting` : 'Notifications'}>
         <Icon name="bell" />

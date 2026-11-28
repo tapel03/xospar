@@ -7,7 +7,9 @@
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#090B0B",
     "plugins": [
-      "@maplibre/maplibre-react-native"
+      "@maplibre/maplibre-react-native",
+      "expo-audio",
+      "expo-sharing"
     ],
     "ios": {
       "supportsTablet": true,

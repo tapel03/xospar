@@ -10,10 +10,10 @@ const RISK = {
   updated: '27 October 2026',
   sections: [
     { h: 'High risk of loss', p: 'Trading forex, commodities, indices, stocks and crypto carries a high risk. You can lose some or all of the money you put in. Only trade with money you can afford to lose.' },
-    { h: 'No financial advice', p: 'Edgeline provides journaling tools, analysis and scenarios for education. Nothing in the app, including mentor replies, alerts and trade checks, is financial, investment, tax or legal advice, or a recommendation to buy or sell.' },
+    { h: 'No financial advice', p: 'Xospar provides journaling tools, analysis and scenarios for education. Nothing in the app, including mentor replies, alerts and trade checks, is financial, investment, tax or legal advice, or a recommendation to buy or sell.' },
     { h: 'Past results', p: 'Past performance, statistics and back-tested results do not guarantee future results.' },
     { h: 'Data can be wrong', p: 'Prices, news and calendars come from third parties and can be delayed, incomplete or wrong. Check important information with your broker.' },
-    { h: 'Your decisions', p: 'You are fully responsible for every trade you place and for the risk you take. Edgeline and its owners are not responsible for trading losses.' },
+    { h: 'Your decisions', p: 'You are fully responsible for every trade you place and for the risk you take. Xospar and its owners are not responsible for trading losses.' },
   ],
 };
 

@@ -14,7 +14,7 @@ import { createQuota } from '../services/ai-gateway/src/quota.js';
 import { buildApp } from '../gateway/src/app.js';
 
 let upstream, app, prices, base, bus;
-const seen = { anthropicBody: null, anthropicKey: null, tdKeys: [] };
+const seen = { aiBody: null, aiKeys: [], tdKeys: [] };
 
 before(async () => {
   upstream = http.createServer((req, res) => {
@@ -30,8 +30,13 @@ before(async () => {
       { title: 'Fed rate decision as inflation CPI surprises', url: 'https://n.test/1', domain: 'n.test', seendate: new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14) },
       { title: 'Fed rate decision as inflation CPI surprises', url: 'https://n.test/dup', domain: 'n.test', seendate: '20260101000000' },
       { title: 'Missile attack raises oil supply fears', url: 'https://n.test/2', domain: 'n.test', seendate: '20260101000000' }] });
-    if (url.pathname === '/anthropic/messages') {
-      let body = ''; req.on('data', (c) => (body += c)); req.on('end', () => { seen.anthropicBody = JSON.parse(body); seen.anthropicKey = req.headers['x-api-key']; json({ content: [{ type: 'text', text: '  Hello from the model.  ' }] }); });
+    if (url.pathname === '/openrouter/chat/completions') {
+      let body = ''; req.on('data', (c) => (body += c)); req.on('end', () => {
+        const auth = req.headers.authorization; seen.aiKeys.push(auth);
+        // OpenRouter 1 is out of tokens; OpenRouter 2 answers.
+        if (auth === 'Bearer or-key-1') { res.statusCode = 429; return json({ error: { message: 'out of credits' } }); }
+        seen.aiBody = JSON.parse(body); json({ choices: [{ message: { content: '  Hello from the model.  ' } }] });
+      });
       return;
     }
     res.statusCode = 404; res.end('{}');
@@ -41,7 +46,7 @@ before(async () => {
 
   const config = loadConfig({
     TWELVE_DATA_API_KEY: 'td-test-key', TWELVE_DATA_BASE_URL: `${u}/td`, FINNHUB_API_KEY: '', ENABLE_BINANCE: 'false',
-    GDELT_BASE_URL: `${u}/gdelt`, ANTHROPIC_API_KEY: 'sk-test', ANTHROPIC_BASE_URL: `${u}/anthropic`, ANTHROPIC_MODEL: 'test-model',
+    GDELT_BASE_URL: `${u}/gdelt`, OPENROUTER_API_KEY_1: 'or-key-1', OPENROUTER_API_KEY_2: 'or-key-2', OPENROUTER_MODEL_2: 'test-model', OPENROUTER_BASE_URL: `${u}/openrouter`,
     AI_DAILY_QUOTA: '3', RATE_LIMIT_PER_MINUTE: '1000',
   });
   const logger = createLogger('test', 'error');
@@ -61,7 +66,7 @@ const post = async (p, b) => { const r = await fetch(base + p, { method: 'POST',
 
 test('health reports feeds and AI providers', async () => {
   const { body } = await get('/health');
-  assert.equal(body.ok, true); assert.deepEqual(body.ai, ['anthropic']);
+  assert.equal(body.ok, true); assert.deepEqual(body.ai, ['OpenRouter 1', 'OpenRouter 2']);
 });
 
 test('asset catalogue is served', async () => {
@@ -108,11 +113,12 @@ test('AI chat: server-side key, model from env, system prompt by persona, quota'
   const first = await post('/v1/ai/chat', { messages: [{ role: 'user', text: 'Why is gold up?' }], persona: 'asset', context: { symbol: 'XAU/USD' } });
   assert.equal(first.status, 200);
   assert.equal(first.body.reply, 'Hello from the model.');
-  assert.equal(first.body.provider, 'anthropic');
-  assert.equal(seen.anthropicKey, 'sk-test');
-  assert.equal(seen.anthropicBody.model, 'test-model');
-  assert.match(seen.anthropicBody.system, /XAU\/USD/);
-  assert.deepEqual(seen.anthropicBody.messages, [{ role: 'user', content: 'Why is gold up?' }]);
+  assert.equal(first.body.provider, 'OpenRouter 2');                     // 1 was out of credits
+  assert.deepEqual(seen.aiKeys, ['Bearer or-key-1', 'Bearer or-key-2']);
+  assert.equal(seen.aiBody.model, 'test-model');
+  assert.equal(seen.aiBody.messages[0].role, 'system');
+  assert.match(seen.aiBody.messages[0].content, /XAU\/USD/);
+  assert.deepEqual(seen.aiBody.messages.slice(1), [{ role: 'user', content: 'Why is gold up?' }]);
 
   assert.equal((await post('/v1/ai/chat', { messages: [] })).status, 400);
   // same single-turn question is served from cache and doesn't spend quota

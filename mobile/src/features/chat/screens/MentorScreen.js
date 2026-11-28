@@ -1,20 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, ScrollView, Pressable, Alert, Platform, Text, Animated } from 'react-native';
+import { View, ScrollView, Pressable, Alert, Platform, Text, Animated, TextInput } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import { colors as c } from '../../../theme/tokens';
 import { T, Card, Row, Chip, Icon, AITag, Button, Disclaimer, Bar, Sheet, KeyboardSafe, s as ui, useLayout } from '../../../components/ui';
 import { ScenarioCard } from '../../../components/domain';
+import RichText from '../components/RichText';
+import ActionCards, { strategyFromDraft, findStrategy } from '../components/ActionCards';
+import ImageViewer from '../components/ImageViewer';
+import MessageActions from '../components/MessageActions';
 import Composer, { FileChip } from '../components/Composer';
 import { useStore } from '../../../app/store';
 import { aiApi } from '../aiApi';
+import { readAsBase64, approxBytes, fmtSize, MAX_FILE_BYTES, MAX_FILE_MB, MAX_TOTAL_BYTES } from '../attachments';
+import { copyText } from '../components/clipboard';
 import { featureFlags } from '../../../app/config';
+import { friendlyError } from '../../../utils/errorMessages';
 
-const NAME = 'Mpho'; // shown in the greeting; matches the name in Settings
 // [icon, label, prompt, inverted]. Inverted cards are white in dark mode and black in light mode, like the Overview page.
 const ACTIONS = [
-  ['book-open', 'Review trades', 'Review my last 10 EUR/USD trades.', true],
+  ['book-open', 'Review trades', 'Review my recent trades.', true],
   ['layers', 'Check my edge', 'Am I following my strategy?', false],
   ['activity', 'Market today', 'Explain today\'s market movement.', false],
   ['calendar', 'Upcoming events', 'Which events could affect my watchlist?', true],
@@ -34,67 +40,17 @@ function confirmAction(title, message, onYes) {
 // A pending reply is a token { stopped, timer } so both the backend call and the offline fallback timer can be cancelled.
 const clearReply = (t) => { if (t) { t.stopped = true; clearTimeout(t.timer); } };
 
-function respondToFiles(files) {
-  const imgs = files.filter((f) => f.kind === 'image').length;
-  const docs = files.length - imgs;
-  const parts = [imgs ? `${imgs} photo${imgs > 1 ? 's' : ''}` : null, docs ? `${docs} file${docs > 1 ? 's' : ''}` : null].filter(Boolean).join(' and ');
-  return {
-    text: `I received ${parts}: ${files.map((f) => f.name).join(', ')}.`,
-    bullets: [
-      'Charts and screenshots: I can compare the setup with your documented strategy.',
-      'Strategy PDFs and notes: I can turn them into editable rules for you to confirm.',
-      'Statements and CSVs: I can match fills to your journal.',
-    ],
-    followUp: 'File reading is not connected in this prototype, so nothing was analysed yet. Tell me what you want checked and I will answer from your journal data.',
-  };
-}
-const fileNote = (files) => `Attached: ${files.map((f) => f.name).join(', ')}. File reading is not connected in this prototype, so this answer uses your journal data only.`;
+// Used when the user attaches something and writes nothing.
+const DEFAULT_FILE_ASK = 'Please read the attached file(s) and tell me what matters for my trading.';
 
-function respond(q) {
-  const t = q.toLowerCase();
-  if (t.includes('mistake') || t.includes('following')) return {
-    text: 'Two patterns show up repeatedly in your last 25 trades.',
-    bullets: ['Fair Value Gap entries: 4 trades, 1 win, −3.0R total. None of your strategies include FVG setups.', 'Trading after a loss: 3 trades opened within 10 minutes of a stop-out, all off-edge, −2.6R.', 'Widened stops: twice this month, both on New York trades.'],
-    evidence: [['Trade', 'T-0147', 'TradeDetail', { id: 'T-0147' }], ['Trade', 'T-0143', 'TradeDetail', { id: 'T-0143' }], ['Strategy', 'London Breakout rules', 'Main', { tab: 'strategy' }]],
-    followUp: 'Want me to draft a forbidden-setup rule for FVG entries so pre-trade checks flag them?',
-  };
-  if (t.includes('new york') || t.includes('losing')) return {
-    text: 'Your New York results are weaker mainly because most of those trades are outside your written rules, not because the session itself is bad.',
-    bullets: ['New York: 13 trades, 38% win rate, −0.31R average.', '9 of 13 were off-edge or partial. On-edge NY trades alone: 4 trades, +0.40R average.', 'Losses cluster in the first 15 minutes after the US open, which NY Pullback lists as invalid.'],
-    evidence: [['Analytics', 'Session breakdown', 'Main', { tab: 'analytics' }], ['Trade', 'T-0141', 'TradeDetail', { id: 'T-0141' }]],
-  };
-  if (t.includes('fit my edge') || t.includes('this trade') || t.startsWith('review trade')) return {
-    text: 'Here is how a long on EUR/USD from your 1.1650 zone compares with London Reversal right now.',
-    scenario: { asset: 'EUR/USD', bias: 'Buy', window: 'London session today, before 13:30', levels: 'Zone 1.1650–1.1660, stop below 1.1637, target 1.1697', context: 'Asian low swept at 07:40; price reclaimed the zone. Moderate confidence: structure fits, event risk is high.', invalidation: '15m close below 1.1645, or no displacement candle before 10:30.', risks: 'US CPI at 14:30 is inside your 60-min window for USD pairs if the trade is still open.', fits: true },
-    evidence: [['Alert', 'MY BUY ZONE', 'Main', { tab: 'alerts' }], ['Chart', 'EUR/USD 15m', 'AssetDetail', { sym: 'EUR/USD' }], ['Event', 'US CPI 14:30', 'Main', { tab: 'map' }]],
-  };
-  if (t.includes('best setup')) return {
-    text: 'Ranked by expectancy over the last 90 days, minimum 5 trades:',
-    bullets: ['Liquidity reclaim (London Reversal): 9 trades, 67% win rate, +1.21R average.', 'Breakout + retest (London Breakout): 14 trades, 64% win rate, +0.81R average.', 'Trend pullback (NY Pullback): 11 trades, 36% win rate, −0.18R average.'],
-    evidence: [['Analytics', 'Strategy breakdown', 'Main', { tab: 'analytics' }]],
-  };
-  if (t.includes('event') || t.includes('watchlist')) return {
-    text: 'Three scheduled events and one developing story could affect your watchlist this week.',
-    bullets: ['US CPI today 14:30: EUR/USD, XAU/USD, US500, USD/JPY.', 'ECB decision Thursday 14:15: EUR/USD, GER40.', 'OPEC+ meeting Sunday: WTI, USD/CAD.', 'Regional conflict (developing): WTI, XAU/USD, safe-haven USD.'],
-    evidence: [['Map', 'Events map', 'Main', { tab: 'map' }], ['News', 'US inflation preview', 'Main', { tab: 'news' }]],
-  };
-  if (t.includes('review my last')) return {
-    text: 'Your last 10 EUR/USD trades: 6 wins, 4 losses, +0.84R average.',
-    bullets: ['All 6 wins were on-edge London trades.', '2 of the 4 losses were valid losses (news-driven reversals). The other 2 were outside session.', 'Your stop placement is consistent: average 15 pips, always beyond structure.'],
-    evidence: [['Trade', 'T-0148', 'TradeDetail', { id: 'T-0148' }], ['Trade', 'T-0146', 'TradeDetail', { id: 'T-0146' }], ['Trade', 'T-0142', 'TradeDetail', { id: 'T-0142' }]],
-  };
-  return {
-    text: 'EUR/USD is down 0.21% today, mostly a USD story rather than a EUR one.',
-    bullets: ['DXY up 0.24% as the US–German 2Y spread widened 4bp.', 'Euro-area services PMI was revised lower this morning.', 'Buyers defended 1.1650 twice on above-average volume, which is why the drop paused there.', 'CPI at 14:30 is the next likely driver.'],
-    evidence: [['Chart', 'EUR/USD with event markers', 'AssetDetail', { sym: 'EUR/USD' }], ['News', 'ECB officials signal patience', 'Main', { tab: 'news' }]],
-  };
-}
+/** What the mentor receives when the question is about one part of an earlier reply. */
+const withQuote = (text, quote) => (quote ? `About this part of your reply:\n> ${quote}\n\n${text}` : text);
 
 /** Small round mentor avatar. */
 function Orb({ size = 28 }) {
   return (
-    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: 'rgba(135,151,255,0.28)', borderWidth: 1, borderColor: 'rgba(135,151,255,0.6)', alignItems: 'center', justifyContent: 'center' }}>
-      <View style={{ width: size * 0.5, height: size * 0.5, borderRadius: size * 0.25, backgroundColor: c.lavender, opacity: 0.9 }} />
+    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: c.elevated2, borderWidth: 1, borderColor: c.borderStrong, alignItems: 'center', justifyContent: 'center' }}>
+      <View style={{ width: size * 0.5, height: size * 0.5, borderRadius: size * 0.25, backgroundColor: c.text, opacity: 0.9 }} />
     </View>
   );
 }
@@ -135,16 +91,21 @@ function Pill({ label, icon, onPress, a11y }) {
 export default function MentorScreen({ params }) {
   const nav = useNavigation();
   const { wide } = useLayout();
-  const { chats, setChats, activeChatId, setActiveChatId } = useStore();
+  const { chats, setChats, activeChatId, setActiveChatId, profile, sync, strategies, trades, settings, marketList, analytics, addStrategy, updateStrategy, setSetting } = useStore();
+  const name = profile.displayName || profile.name || '';
   const [mode, setMode] = useState('Chat');
   const [input, setInput] = useState('');
+  const [quote, setQuote] = useState(''); // the part of a reply the next question is about
   const [files, setFiles] = useState([]);
   const [note, setNote] = useState('');
   const [pending, setPending] = useState([]); // ids of chats the mentor is still answering
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [editing, setEditing] = useState(null); // { i, text }: the message being edited
+  const [viewer, setViewer] = useState(null); // { images, index }: the photo open full-screen
   const scroll = useRef(null);
   const filesRef = useRef([]);
-  const uploads = useRef({}); // file id -> upload timer
+  const blobs = useRef({}); // file id -> { data: base64, bytes }. Kept in memory only, never saved with the chat.
+  const sentIds = useRef([]); // ids of files of recent messages, so an edit or retry can send them again
   const timers = useRef({}); // chat id -> answer timer
   const noteTimer = useRef(null);
   filesRef.current = files;
@@ -156,7 +117,6 @@ export default function MentorScreen({ params }) {
   const answering = !!active && pending.includes(active.id);
 
   useEffect(() => () => {
-    Object.values(uploads.current).forEach(clearInterval);
     Object.values(timers.current).forEach(clearReply);
     clearTimeout(noteTimer.current);
   }, []);
@@ -168,53 +128,74 @@ export default function MentorScreen({ params }) {
   };
 
   /* ---------- attachments: they upload inside the message box ---------- */
-  // Simulated upload progress. Replace with a real upload in production.
-  const startUpload = (id) => {
-    let p = 0;
-    const t = setInterval(() => {
-      p += 0.1 + Math.random() * 0.18;
-      if (p >= 1) {
-        clearInterval(t);
-        delete uploads.current[id];
-        setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, status: 'ready', progress: 1 } : f)));
-      } else {
-        setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, progress: p } : f)));
-      }
-    }, 110);
-    uploads.current[id] = t;
+  // Each file is read into memory as soon as it is added, and sent with the next message. Until it has
+  // been read the chip shows "Uploading" and the send button waits.
+  const dropFile = (id) => { delete blobs.current[id]; setFiles((prev) => prev.filter((f) => f.id !== id)); };
+  // A file that cannot be used stays in the box as a red chip that says why, then goes away by itself (or tap its X).
+  const rejectFile = (id, chipText, message) => {
+    delete blobs.current[id];
+    setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, status: 'error', progress: 0, error: chipText } : f)));
+    flash(message);
+    setTimeout(() => dropFile(id), 8000);
+  };
+  const tooBigChip = (bytes) => `Too big · ${fmtSize(bytes)} (max ${MAX_FILE_MB} MB)`;
+  const tooBigNote = (name, bytes) => `${name} is too big (${fmtSize(bytes)}). Each file must be ${MAX_FILE_MB} MB or smaller.`;
+  const startUpload = async (it) => {
+    // Reading a file has no real progress events, so the bar eases towards 90% and completes when the file is ready.
+    const timer = setInterval(() => {
+      setFiles((prev) => prev.map((f) => (f.id === it.id && f.status === 'uploading' ? { ...f, progress: f.progress + (0.9 - f.progress) * 0.2 } : f)));
+    }, 120);
+    try {
+      const data = await readAsBase64(it.uri);
+      const bytes = approxBytes(data);
+      if (!filesRef.current.some((f) => f.id === it.id)) return; // removed while it was being read
+      const used = Object.values(blobs.current).reduce((n, b) => n + b.bytes, 0);
+      if (!bytes) return rejectFile(it.id, 'This file is empty', `${it.name} is empty.`);
+      if (bytes > MAX_FILE_BYTES) return rejectFile(it.id, tooBigChip(bytes), tooBigNote(it.name, bytes));
+      if (used + bytes > MAX_TOTAL_BYTES) return rejectFile(it.id, `Over the ${MAX_TOTAL_BYTES / 1048576} MB total`, `Attachments can total ${MAX_TOTAL_BYTES / 1048576} MB.`);
+      blobs.current[it.id] = { data, bytes };
+      setFiles((prev) => prev.map((f) => (f.id === it.id ? { ...f, status: 'ready', progress: 1, size: f.size || bytes } : f)));
+    } catch (e) {
+      rejectFile(it.id, 'Could not read this file', `Could not read ${it.name}. Try another file.`);
+    } finally {
+      clearInterval(timer);
+    }
   };
   const addFiles = (list) => {
     const room = MAX_FILES - filesRef.current.length;
     if (room <= 0) { flash(`Up to ${MAX_FILES} attachments`); return; }
     if (list.length > room) flash(`Only the first ${room} were added. Up to ${MAX_FILES} attachments.`);
-    const items = list.slice(0, room).map((f) => ({ ...f, status: 'uploading', progress: 0 }));
+    const items = list.slice(0, room).map((f) => (
+      // Phones usually report the size up front, so a file that is too big is refused straight away.
+      f.size && f.size > MAX_FILE_BYTES
+        ? { ...f, status: 'error', progress: 0, error: tooBigChip(f.size) }
+        : { ...f, status: 'uploading', progress: 0.05 }
+    ));
     setFiles((prev) => [...prev, ...items].slice(0, MAX_FILES));
-    items.forEach((it) => startUpload(it.id));
+    const refused = items.filter((i) => i.status === 'error');
+    if (refused.length) { flash(tooBigNote(refused[0].name, refused[0].size)); refused.forEach((i) => setTimeout(() => dropFile(i.id), 8000)); }
+    items.filter((i) => i.status === 'uploading').forEach((it) => startUpload(it));
   };
-  const removeFile = (id) => {
-    clearInterval(uploads.current[id]);
-    delete uploads.current[id];
-    setFiles((prev) => prev.filter((f) => f.id !== id));
-  };
+  const removeFile = (id) => dropFile(id);
 
   const pickPhoto = async () => {
     try {
-      const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: true, quality: 0.85 });
+      const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsMultipleSelection: true, quality: 0.6 });
       if (!res.canceled && res.assets) {
         addFiles(res.assets.map((a, i) => ({ id: `${Date.now()}-${i}`, kind: 'image', uri: a.uri, name: a.fileName || `Photo ${i + 1}.jpg`, size: a.fileSize, mime: a.mimeType || 'image/jpeg' })));
       }
-    } catch (e) { /* picker unavailable or permission denied */ }
+    } catch (e) { flash('Could not open your photos. Check that the app is allowed to use them.'); }
   };
   const takePhoto = async () => {
     try {
       const perm = await ImagePicker.requestCameraPermissionsAsync();
-      if (!perm.granted) return;
-      const res = await ImagePicker.launchCameraAsync({ quality: 0.85 });
+      if (!perm.granted) { flash('Allow camera access in your phone settings to take a photo.'); return; }
+      const res = await ImagePicker.launchCameraAsync({ quality: 0.6 });
       if (!res.canceled && res.assets && res.assets.length) {
         const a = res.assets[0];
         addFiles([{ id: `${Date.now()}`, kind: 'image', uri: a.uri, name: a.fileName || 'Camera photo.jpg', size: a.fileSize, mime: a.mimeType || 'image/jpeg' }]);
       }
-    } catch (e) { /* camera unavailable */ }
+    } catch (e) { flash('Could not open the camera.'); }
   };
   const pickFile = async () => {
     try {
@@ -222,7 +203,7 @@ export default function MentorScreen({ params }) {
       if (!res.canceled && res.assets) {
         addFiles(res.assets.map((a, i) => ({ id: `${Date.now()}-${i}`, kind: (a.mimeType || '').startsWith('image/') ? 'image' : 'file', uri: a.uri, name: a.name, size: a.size, mime: a.mimeType })));
       }
-    } catch (e) { /* picker unavailable */ }
+    } catch (e) { flash('Could not open that file. Try another one.'); }
   };
   // Files dropped onto the box (web).
   const dropFiles = (list) => addFiles(list.map((f, i) => ({
@@ -230,33 +211,22 @@ export default function MentorScreen({ params }) {
     uri: URL.createObjectURL(f), name: f.name, size: f.size, mime: f.type,
   })));
 
-  /* ---------- sending and stopping ---------- */
-  const send = (q) => {
-    if (answering) return;
-    if (filesRef.current.some((f) => f.status === 'uploading')) return;
-    const text = (q || '').trim();
-    const attached = filesRef.current;
-    if (!text && attached.length === 0) return;
+  /* ---------- sending, editing and trying again ---------- */
+  // The files of the last few messages stay in memory (never saved with the chat) so that a message can be edited or
+  // tried again with its files. The oldest are dropped first.
+  const keepBlobs = (ids) => {
+    sentIds.current = [...sentIds.current.filter((x) => !ids.includes(x)), ...ids.filter((x) => blobs.current[x])];
+    while (sentIds.current.length > 10) delete blobs.current[sentIds.current.shift()];
+  };
 
-    const ai = attached.length ? (text ? { ...respond(text), followUp: fileNote(attached) } : respondToFiles(attached)) : respond(text);
-    const userMsg = { role: 'user', text, files: attached, at: nowLabel() };
-
-    let id;
-    if (active) {
-      id = active.id;
-      setChats((prev) => prev.map((ch) => (ch.id === id ? { ...ch, msgs: [...ch.msgs, userMsg], updated: 'Just now' } : ch)));
-    } else {
-      id = `c${Date.now()}`;
-      setChats((prev) => [{ id, title: titleOf(text), updated: 'Just now', msgs: [userMsg] }, ...prev]);
-      setActiveChatId(id);
-    }
-    setInput('');
-    setFiles([]);
-    setPending((p) => [...p, id]);
+  /** Sends `userMsg` after the messages in `history` and shows the answer. Used for a new message, an edit and a retry. */
+  const ask = (id, history, userMsg) => {
+    setChats((prev) => prev.map((ch) => (ch.id === id ? { ...ch, msgs: [...history, userMsg], updated: 'Just now' } : ch)));
+    setPending((p) => (p.includes(id) ? p : [...p, id]));
     toEnd();
 
-    // Ask the backend mentor. If it is unreachable or has no AI provider configured, fall back to the
-    // built-in sample answer after the same short pause, so the prototype still works offline.
+    // Ask the backend mentor, which reads this account's data. If it can't answer, say so: never make one up.
+    clearReply(timers.current[id]);
     const token = { stopped: false, timer: null };
     timers.current[id] = token;
     const finish = (reply) => {
@@ -266,15 +236,115 @@ export default function MentorScreen({ params }) {
       setPending((p) => p.filter((x) => x !== id));
       toEnd(80);
     };
-    const fallback = () => { if (!token.stopped) token.timer = setTimeout(() => finish(ai), 1200 + Math.min(1200, text.length * 10)); };
+    const fail = (why) => finish({ text: why, failed: true });
 
-    if (!featureFlags.useBackend) { fallback(); return; }
-    const names = attached.map((f) => f.name).join(', ');
-    const lastText = [text || 'Please look at what I attached.', attached.length ? `[Attached, which you cannot open: ${names}]` : ''].filter(Boolean).join('\n\n');
-    const prior = (active ? active.msgs : []).filter((m) => m.text && !m.stopped).map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', text: m.text }));
-    aiApi.chat({ messages: [...prior, { role: 'user', text: lastText }], persona: 'mentor' })
-      .then((res) => finish({ text: res.reply }))
-      .catch(fallback);
+    if (!featureFlags.useBackend) { token.timer = setTimeout(() => fail('The mentor needs the backend, and it is switched off in this build.'), 300); return; }
+    // The files go to the server with this message (the model reads them there).
+    const sendable = (userMsg.files || []).filter((f) => blobs.current[f.id]);
+    const lost = (userMsg.files || []).length - sendable.length; // files from an earlier session are not kept
+    keepBlobs(sendable.map((f) => f.id));
+    const attachments = sendable.map((f) => ({ name: f.name, mime: f.mime || '', data: blobs.current[f.id].data }));
+    const asked = userMsg.text || (attachments.length ? DEFAULT_FILE_ASK : '');
+    if (!asked) { token.timer = setTimeout(() => fail('The files on that message are no longer on this device. Attach them again.'), 200); return; }
+    if (lost) flash(`${lost === 1 ? 'A file' : `${lost} files`} from earlier could not be sent again. Attach ${lost === 1 ? 'it' : 'them'} again if needed.`);
+    const lastText = withQuote(asked, userMsg.quote);
+    // Recent turns only, each kept under the server's length limit.
+    const prior = history.filter((m) => m.text && !m.stopped && !m.failed).slice(-8)
+      .map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', text: m.role === 'user' ? withQuote(m.text, m.quote).slice(0, 4000) : m.text.slice(0, 1500) }));
+    aiApi.chat(
+      { messages: [...prior, { role: 'user', text: lastText }], persona: 'mentor', useAppData: true, ...(attachments.length ? { attachments } : {}) },
+      attachments.length ? { timeoutMs: 90000 } : undefined,
+    )
+      .then((res) => finish({
+        text: res.reply,
+        ...(res.actions?.length ? { actions: res.actions } : {}),
+      }))
+      .catch((err) => fail(friendlyError(err, 'ai')));
+  };
+
+  const send = (q) => {
+    if (answering) return;
+    if (filesRef.current.some((f) => f.status === 'uploading')) return;
+    const text = (q || '').trim();
+    const attached = filesRef.current.filter((f) => f.status !== 'error');   // refused files are never sent
+    if (!text && attached.length === 0) return;
+
+    const about = quote;
+    const userMsg = { role: 'user', text, files: attached, at: nowLabel(), ...(about ? { quote: about } : {}) };
+
+    let id, history;
+    if (active) { id = active.id; history = active.msgs; }
+    else {
+      id = `c${Date.now()}`; history = [];
+      setChats((prev) => [{ id, title: titleOf(text), updated: 'Just now', msgs: [] }, ...prev]);
+      setActiveChatId(id);
+    }
+    setInput('');
+    setQuote('');
+    setFiles([]);
+    ask(id, history, userMsg);
+  };
+
+  /** Edit one of your messages: it and everything after it is replaced by the new question and a new answer. */
+  const startEdit = (i) => { if (!answering) setEditing({ i, text: msgs[i].text || '' }); };
+  const saveEdit = () => {
+    if (!editing || !active || answering) return;
+    const orig = msgs[editing.i];
+    const text = editing.text.trim();
+    if (!orig || (!text && !(orig.files || []).length)) return;
+    setEditing(null);
+    ask(active.id, msgs.slice(0, editing.i), { ...orig, text, at: nowLabel(), edited: true });
+  };
+  /** Try again: asks the question before reply `i` once more and replaces the reply. */
+  const retry = (i) => {
+    if (!active || answering) return;
+    let j = i - 1;
+    while (j >= 0 && msgs[j].role !== 'user') j -= 1;
+    if (j < 0) return;
+    ask(active.id, msgs.slice(0, j), { ...msgs[j], at: nowLabel() });
+  };
+  const copy = async (text) => flash((await copyText(text)) ? 'Copied' : 'Copy needs the app to be rebuilt once (see the notes).');
+  const openPhoto = (list, f) => {
+    const images = (list || []).filter((x) => x.kind === 'image');
+    const index = images.findIndex((x) => x.id === f.id);
+    if (index >= 0) setViewer({ images, index });
+  };
+
+  /** The draft is only saved when the user taps the button. */
+  const saveStrategy = (msgIndex, actionIndex) => {
+    if (!active) return;
+    if (sync.status !== 'live') { flash('You are offline. Reconnect to save the strategy.'); return; }
+    const draft = active.msgs[msgIndex]?.actions?.[actionIndex];
+    if (!draft || draft.saved) return;
+    addStrategy(strategyFromDraft({ ...draft, marketTypes: draft.marketTypes || [] }));
+    const id = active.id;
+    setChats((prev) => prev.map((ch) => (ch.id !== id ? ch : {
+      ...ch,
+      msgs: ch.msgs.map((m, i) => (i !== msgIndex ? m : { ...m, actions: m.actions.map((a, j) => (j === actionIndex ? { ...a, saved: true } : a)) })),
+    })));
+  };
+
+  /** A risk card changes settings only when the user taps Apply. */
+  const applyRisk = (msgIndex, actionIndex) => {
+    if (!active) return;
+    const a = active.msgs[msgIndex]?.actions?.[actionIndex];
+    if (!a || a.applied) return;
+    if (a.scope === 'strategy') {
+      const strat = findStrategy(strategies, a.strategy);
+      if (!strat) { flash(`There is no strategy called "${a.strategy}".`); return; }
+      // The strategy gets its own per-trade limit. The trade screen and the pre-trade check use it for this strategy.
+      updateStrategy(strat.id, { riskPct: a.tradePct, risk: `${Number(a.tradePct)}%`, rules: { ...(strat.rules || {}), risk: `${Number(a.tradePct)}% per trade` } });
+    } else {
+      if (a.base != null) setSetting('riskBase', a.base);
+      if (a.tradePct != null) setSetting('maxRisk', a.tradePct);
+      if (a.dailyPct != null) setSetting('maxDailyLoss', a.dailyPct);
+    }
+    const id = active.id;
+    setChats((prev) => prev.map((ch) => (ch.id !== id ? ch : {
+      ...ch,
+      msgs: ch.msgs.map((m, i) => (i !== msgIndex ? m : { ...m, actions: m.actions.map((x, j) => (j === actionIndex ? { ...x, applied: true } : x)) })),
+    })));
+    flash('Risk updated');
   };
 
   const stop = () => {
@@ -289,8 +359,8 @@ export default function MentorScreen({ params }) {
 
   useEffect(() => { if (params?.prompt) { setMode('Chat'); send(params.prompt); } }, [params?.prompt, params?.ts]);
 
-  const newChat = () => { setActiveChatId(null); setInput(''); setMode('Chat'); };
-  const openChat = (id) => { setActiveChatId(id); setMode('Chat'); setHistoryOpen(false); toEnd(250); };
+  const newChat = () => { setQuote(''); setEditing(null); setActiveChatId(null); setInput(''); setMode('Chat'); };
+  const openChat = (id) => { setQuote(''); setEditing(null); setActiveChatId(id); setMode('Chat'); setHistoryOpen(false); toEnd(250); };
   const deleteChat = (ch) => confirmAction('Delete this chat?', ch.title, () => {
     clearReply(timers.current[ch.id]);
     delete timers.current[ch.id];
@@ -309,7 +379,7 @@ export default function MentorScreen({ params }) {
   const context = (
     <Card style={{ width: 280 }}>
       <T v="h3">What the mentor uses</T>
-      {[['layers', 'Strategies', '3 (2 active)'], ['book-open', 'Journal', '142 trades'], ['shield', 'Risk rules', '1% per trade, 3% daily'], ['eye', 'Watchlist', '9 assets'], ['alert-circle', 'Known mistakes', 'FVG entries, revenge trades'], ['bar-chart-2', 'Performance', 'Last 90 days']].map(([i, k, v]) => (
+      {[['layers', 'Strategies', `${strategies.length} (${strategies.filter((x) => x.status === 'Active').length} active)`], ['book-open', 'Journal', `${trades.length} trades`], ['shield', 'Risk rules', `${settings.maxRisk}% per trade, ${settings.maxDailyLoss}% daily`], ['eye', 'Watchlist', `${marketList.length} markets`], ['calendar', 'Calendar', 'This week']].map(([i, k, v]) => (
         <Row key={k} style={{ paddingVertical: 10, borderTopWidth: 1, borderTopColor: c.border }} gap={10}>
           <Icon name={i} size={15} color={c.muted} /><T v="small" style={{ flex: 1 }}>{k}</T><T v="caption" muted>{v}</T>
         </Row>
@@ -331,6 +401,13 @@ export default function MentorScreen({ params }) {
   /* ---------- message box (anchored to the bottom, so it grows upward) ---------- */
   const composer = (
     <View>
+      {quote ? (
+        <Row gap={10} style={{ marginBottom: 6, padding: 10, borderRadius: 12, borderWidth: 1, borderColor: c.borderStrong, backgroundColor: c.elevated }}>
+          <Icon name="corner-up-left" size={14} color={c.muted} />
+          <T v="small" muted numberOfLines={2} style={{ flex: 1 }}>{quote}</T>
+          <Pressable onPress={() => setQuote('')} hitSlop={10} accessibilityLabel="Remove quoted part"><Icon name="x" size={16} /></Pressable>
+        </Row>
+      ) : null}
       <Composer
         value={input}
         onChange={setInput}
@@ -343,6 +420,7 @@ export default function MentorScreen({ params }) {
         onTakePhoto={takePhoto}
         onPickFile={pickFile}
         onDropFiles={dropFiles}
+        onOpenFile={(f) => openPhoto(files, f)}
         onGrow={() => toEnd(0)}
         note={note}
         maxFiles={MAX_FILES}
@@ -356,7 +434,7 @@ export default function MentorScreen({ params }) {
     <View style={{ flex: 1 }}>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, justifyContent: 'space-between', paddingBottom: 12, gap: 24 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         <View style={{ flex: 1, justifyContent: 'center', paddingVertical: 24 }}>
-          <T v="display" style={{ fontSize: 38, lineHeight: 44, letterSpacing: -1 }}>Hello {NAME}{'\n'}How can I help you today?</T>
+          <T v="display" style={{ fontSize: 38, lineHeight: 44, letterSpacing: -1 }}>Hello{name ? ` ${name}` : ''}{'\n'}How can I help you today?</T>
         </View>
         <Row style={{ flexWrap: 'wrap' }} gap={10}>
           {ACTIONS.map(([icon, label, prompt, inverted]) => {
@@ -389,26 +467,55 @@ export default function MentorScreen({ params }) {
           <View key={i} style={{ alignSelf: 'flex-end', maxWidth: '88%', gap: 6, alignItems: 'flex-end' }}>
             {m.files && m.files.length ? (
               <Row style={{ flexWrap: 'wrap', justifyContent: 'flex-end' }} gap={6}>
-                {m.files.map((f) => <FileChip key={f.id} f={{ ...f, status: 'ready' }} />)}
+                {m.files.map((f) => <FileChip key={f.id} f={{ ...f, status: 'ready' }} onPress={f.kind === 'image' ? () => openPhoto(m.files, f) : undefined} />)}
               </Row>
             ) : null}
+            {editing && editing.i === i ? (
+              <View style={{ minWidth: 270, maxWidth: '100%', gap: 8, padding: 10, borderRadius: 16, borderWidth: 1, borderColor: c.borderStrong, backgroundColor: c.elevated2 }}>
+                <TextInput
+                  value={editing.text}
+                  onChangeText={(t) => setEditing((e) => ({ ...e, text: t }))}
+                  multiline
+                  autoFocus
+                  maxLength={4000}
+                  placeholder="Edit your message"
+                  placeholderTextColor={c.muted}
+                  accessibilityLabel="Edit your message"
+                  style={{ color: c.text, fontSize: 15, minHeight: 56, maxHeight: 220, textAlignVertical: 'top', padding: 4 }}
+                />
+                <Row gap={8} style={{ justifyContent: 'flex-end' }}>
+                  <Button small variant="secondary" label="Cancel" onPress={() => setEditing(null)} />
+                  <Button small label="Send" onPress={saveEdit} disabled={!editing.text.trim() && !(m.files || []).length} />
+                </Row>
+              </View>
+            ) : (
             <Row gap={8} style={{ alignItems: 'flex-end' }}>
               {m.text ? (
                 <View style={{ flexShrink: 1, backgroundColor: c.elevated2, borderWidth: 1, borderColor: c.borderStrong, borderRadius: 16, borderBottomRightRadius: 4, paddingHorizontal: 14, paddingVertical: 10 }}>
+                  {m.quote ? <T v="caption" muted numberOfLines={2} style={{ borderLeftWidth: 2, borderLeftColor: c.faint, paddingLeft: 8, marginBottom: 6 }}>{m.quote}</T> : null}
                   <T style={{ color: c.text }}>{m.text}</T>
                 </View>
               ) : null}
               <View style={{ width: 26, height: 26, borderRadius: 13, backgroundColor: c.elevated2, borderWidth: 1, borderColor: c.borderStrong, alignItems: 'center', justifyContent: 'center' }}>
-                <Text style={{ color: c.text, fontSize: 11, fontWeight: '800' }}>{NAME[0]}</Text>
+                <Text style={{ color: c.text, fontSize: 11, fontWeight: '800' }}>{(name || 'Y')[0].toUpperCase()}</Text>
               </View>
             </Row>
-            {m.at ? <T v="caption" muted>{m.at}</T> : null}
+            )}
+            {m.at ? <T v="caption" muted>{m.at}{m.edited ? ' · edited' : ''}</T> : null}
+            {editing && editing.i === i ? null : (
+              <MessageActions align="flex-end" items={[
+                m.text ? { icon: 'copy', label: 'Copy message', onPress: () => copy(m.text) } : null,
+                { icon: 'edit-2', label: 'Edit message', onPress: () => startEdit(i), disabled: answering },
+              ]} />
+            )}
           </View>
         ) : (
           <Row key={i} gap={10} style={{ alignItems: 'flex-start', maxWidth: 760 }}>
             <Orb />
             <View style={{ flex: 1 }}>
-              <T muted={!!m.stopped}>{m.text}</T>
+              {m.stopped || m.failed ? <T muted>{m.text}</T> : <RichText text={m.text} onReply={(part) => { setQuote(part.slice(0, 600)); flash('Now type your question about it'); }} />}
+              {!m.stopped && !m.failed && i === msgs.length - 1 ? <T v="caption" muted style={{ marginTop: 8 }}>Press and hold any part to reply to it.</T> : null}
+              <ActionCards actions={m.actions} onSaveStrategy={(j) => saveStrategy(i, j)} onApplyRisk={(j) => applyRisk(i, j)} />
               {m.bullets ? <View style={{ marginTop: 8, gap: 6 }}>{m.bullets.map((b, j) => <T key={j} v="small">— {b}</T>)}</View> : null}
               {m.scenario ? <ScenarioCard s={m.scenario} /> : null}
               {m.evidence ? (
@@ -421,6 +528,10 @@ export default function MentorScreen({ params }) {
               ) : null}
               {m.followUp ? <T v="small" muted style={{ marginTop: 10 }}>{m.followUp}</T> : null}
               {m.at ? <T v="caption" muted style={{ marginTop: 6 }}>{m.at}</T> : null}
+              <MessageActions items={[
+                !m.stopped && !m.failed ? { icon: 'copy', label: 'Copy reply', onPress: () => copy(m.text) } : null,
+                i === msgs.length - 1 && !answering ? { icon: 'refresh-cw', label: 'Try again', onPress: () => retry(i) } : null,
+              ]} />
             </View>
           </Row>
         )))}
@@ -430,19 +541,31 @@ export default function MentorScreen({ params }) {
     </View>
   );
 
+  // Analysis tab: this account's journal figures. Nothing here is made up; with no data it says so.
+  const stats = sync.status !== 'offline' && analytics && analytics.sampleSize ? analytics : null;
+  const pct = (v) => Math.max(0, Math.min(100, parseFloat(v) || 0));
   const analysis = (
     <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 24 }}>
-      <Card ai>
-        <Row style={{ justifyContent: 'space-between' }}><T v="h2">Behaviour patterns, last 30 days</T><AITag /></Row>
-        {[['On-edge trades', 68], ['Trades inside your session', 76], ['Stops left untouched after entry', 92], ['Trades logged with a thesis', 84]].map(([k, v]) => (
-          <View key={k} style={{ marginTop: 12 }}><Row style={{ justifyContent: 'space-between' }}><T v="small">{k}</T><T v="small" mono>{v}%</T></Row><Bar value={v} style={{ marginTop: 6 }} /></View>
-        ))}
-      </Card>
-      <Card ai>
-        <T v="h2">Market regime</T>
-        <T v="small" muted style={{ marginTop: 4 }}>Major FX is range-bound ahead of CPI and the ECB. Your London Breakout historically underperforms in this regime (+0.21R vs +0.74R overall). London Reversal holds up better (+1.05R).</T>
-      </Card>
-      <ScenarioCard s={{ asset: 'XAU/USD', bias: 'Wait', window: 'Until after US CPI (14:30)', levels: 'Support 2,661, resistance 2,700', context: 'Safe-haven bid from conflict headlines vs. a hot CPI risk. Low confidence either way.', invalidation: 'A 1H close outside 2,661–2,700 after the release.', risks: 'Two-sided event risk; spreads widen around the release.', fits: false }} />
+      {stats ? (
+        <>
+          {trades.some((t) => t.sample) ? <T v="small" muted>Includes sample trades. Remove them in Settings to see only your own.</T> : null}
+          <Card ai>
+            <Row style={{ justifyContent: 'space-between' }}><T v="h2">Discipline</T><AITag /></Row>
+            {[['On-edge trades', stats.metrics.adherence], ['Trades within your risk limit', stats.metrics.riskConsistency], ['Win rate', `${stats.metrics.winRate}%`]].map(([k, v]) => (
+              <View key={k} style={{ marginTop: 12 }}><Row style={{ justifyContent: 'space-between' }}><T v="small">{k}</T><T v="small" mono>{v}</T></Row><Bar value={pct(v)} style={{ marginTop: 6 }} /></View>
+            ))}
+          </Card>
+          <Card ai>
+            <T v="h2">Results by strategy</T>
+            <View style={{ marginTop: 10 }}>
+              <RichText text={['| Strategy | Trades | Win rate | Avg R |', '|---|---|---|---|', ...stats.breakdowns.Strategy.map((x) => `| ${x.label} | ${x.trades} | ${x.winRate}% | ${x.avgR} |`)].join('\n')} />
+            </View>
+          </Card>
+          <Button variant="secondary" icon="message-square" label="Ask the mentor to review this" onPress={() => { setMode('Chat'); send('Review my performance and tell me what to improve first.'); }} />
+        </>
+      ) : (
+        <Card><T v="small" muted>No journal figures yet. Log closed trades, and check that the backend is running.</T></Card>
+      )}
       <Disclaimer>Analysis and scenarios for education, not financial advice.</Disclaimer>
     </ScrollView>
   );
@@ -497,6 +620,8 @@ export default function MentorScreen({ params }) {
           </View>
         )}
       </Sheet>
+
+      <ImageViewer images={viewer ? viewer.images : []} index={viewer ? viewer.index : null} onClose={() => setViewer(null)} />
     </KeyboardSafe>
   );
 }

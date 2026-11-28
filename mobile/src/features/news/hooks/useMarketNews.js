@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { news as sampleNews } from '../../../mocks/mock';
 import { newsApi } from '../newsApi';
 import { featureFlags } from '../../../app/config';
 import { useAppState } from '../../../hooks/useAppState';
@@ -10,11 +9,11 @@ const REFRESH_MS = 120000;
 /**
  * Live market news from the backend (GDELT, scored and deduped server side).
  * The last answer is saved on the device, so the stories are still there with no internet.
- * `loading` is true only until the first answer, a saved copy, or a failure. Until then the sample stories are held back
- * by the screen, which shows a skeleton instead.
+ * `loading` is true only until the first answer, a saved copy, or a failure; the screen shows a skeleton meanwhile
+ * and an empty state if nothing could be loaded.
  */
 export function useMarketNews() {
-  const [state, setState] = useState({ news: sampleNews, source: 'sample', stale: false, fresh: false, loading: featureFlags.useBackend });
+  const [state, setState] = useState({ news: [], source: 'none', stale: false, fresh: false, loading: featureFlags.useBackend, error: null });
   const appState = useAppState();
 
   // Saved copy first, so something real shows right away.
@@ -37,8 +36,11 @@ export function useMarketNews() {
         cache.set('news', res.items);
         return;
       }
-    } catch { /* keep whatever we have */ }
-    setState((s) => (s.loading ? { ...s, loading: false } : s));
+      setState((s) => ({ ...s, loading: false, error: null }));
+      return;
+    } catch (err) {
+      setState((s) => ({ ...s, loading: false, error: err?.message || 'Could not load news' }));
+    }
   }, []);
 
   useEffect(() => {

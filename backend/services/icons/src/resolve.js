@@ -4,10 +4,23 @@ import { TtlCache } from '../../../libs/cache/index.js';
 import { fetchJson } from '../../../libs/http/index.js';
 import { getAsset } from '../../../db/seeds/assets.js';
 
+// Every crypto in the catalogue, so ONE CoinGecko call covers them all and Twelve Data credits are never spent on logos.
 const COINGECKO_IDS = {
-  'BTC/USD': 'bitcoin', 'ETH/USD': 'ethereum', 'BNB/USD': 'binancecoin',
-  'SOL/USD': 'solana', 'UNI/USD': 'uniswap',
+  'BTC/USD': 'bitcoin', 'ETH/USD': 'ethereum', 'BNB/USD': 'binancecoin', 'SOL/USD': 'solana',
+  'XRP/USD': 'ripple', 'ADA/USD': 'cardano', 'DOGE/USD': 'dogecoin', 'AVAX/USD': 'avalanche-2',
+  'DOT/USD': 'polkadot', 'LINK/USD': 'chainlink', 'LTC/USD': 'litecoin', 'TRX/USD': 'tron',
+  'POL/USD': 'polygon-ecosystem-token', 'UNI/USD': 'uniswap', 'ATOM/USD': 'cosmos', 'TON/USD': 'the-open-network',
+  'SHIB/USD': 'shiba-inu', 'NEAR/USD': 'near', 'BCH/USD': 'bitcoin-cash', 'XLM/USD': 'stellar',
 };
+
+// Forex pairs use a country flag per currency from flagcdn.com (free, no key, no credits). Twelve Data /logo costs
+// credits for every pair and is not on every plan, which is what used to leave the currency icons empty.
+const FLAG_COUNTRY = {
+  USD: 'us', EUR: 'eu', GBP: 'gb', JPY: 'jp', AUD: 'au', CAD: 'ca', CHF: 'ch', NZD: 'nz', ZAR: 'za', MXN: 'mx',
+  TRY: 'tr', SEK: 'se', NOK: 'no', DKK: 'dk', PLN: 'pl', CZK: 'cz', HUF: 'hu', SGD: 'sg', HKD: 'hk', CNH: 'cn',
+  INR: 'in', BRL: 'br', THB: 'th', ILS: 'il',
+};
+const flagUrl = (ccy) => (FLAG_COUNTRY[ccy] ? `https://flagcdn.com/w80/${FLAG_COUNTRY[ccy]}.png` : null);
 const TYPE = { Forex: 'forex', Commodities: 'commodity', Indices: 'index', Stocks: 'stock', Crypto: 'crypto' };
 
 const cache = new TtlCache({ maxEntries: 300 });
@@ -61,11 +74,10 @@ async function resolveUncached(config, asset, logger) {
   }
 
   if (asset.cat === 'Forex' && asset.sym.includes('/')) {
-    const td = await attempt('twelvedata', () => twelveLogo(config, asset.sym));
-    if (td?.base || td?.quote) {
-      return base(asset, { baseIconUrl: td.base, quoteIconUrl: td.quote, source: 'twelveData', fallback: false });
-    }
-    return base(asset); // the app draws local currency flags
+    const [b, q] = asset.sym.split('/');
+    const baseIconUrl = flagUrl(b); const quoteIconUrl = flagUrl(q);
+    if (baseIconUrl || quoteIconUrl) return base(asset, { baseIconUrl, quoteIconUrl, source: 'flagcdn', fallback: false });
+    return base(asset); // the app draws a local badge
   }
 
   return base(asset); // indices, commodities, DXY: local icon

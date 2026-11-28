@@ -38,18 +38,20 @@ src/features/chat/                  aiApi (mentor), Composer
 src/services/http/                  one client for our backend (base URL, timeout, errors)
 src/services/socket/PriceSocket.js  one reconnecting socket to the price gateway
 src/hooks/                          useAppState, useDebounce
-src/mocks/mock.js                   realistic seeded mock data (fallback when the backend is offline)
+src/data/assets.js                  asset catalogue (names, categories, decimals); prices come from the backend
 ```
 
 ## Backend
 
-Market data, news, mood and AI now come from `../backend`. The app holds no provider keys; set `EXPO_PUBLIC_API_BASE_URL` (see `.env.example`) or leave it empty in development. With the backend off, every screen falls back to the sample data. `EXPO_PUBLIC_USE_BACKEND=false` forces sample data.
+Everything comes from `../backend`: prices, candles, news, mood, calendar, correlations, AI and the user's own journal. The app holds no provider keys and no bundled sample data; set `EXPO_PUBLIC_API_BASE_URL` (see `.env.example`) or leave it empty in development. With no connection the app shows the last data saved on the device, or empty states. In development only, `EXPO_PUBLIC_USE_BACKEND=false` runs the screens with no server.
 
-## What is mocked
+## Data sources
 
-Live now (when the backend runs): prices, candles, news and the AI mentor. Still simulated: events, calendar, broker sync, journal and strategy data, document parsing and screenshot analysis. Rectangle, horizontal line and crosshair are interactive on the chart; other drawing tools are selectable but not yet drawn. Inter is not bundled; system fonts are used.
-
-Analysis and scenarios are for education, not financial advice.
+Live from the backend: prices, candles, news, market mood, the economic calendar (also drives the events map and
+event markers on charts), correlations (from real candle returns), economic-outlook results (from monthly candles),
+the AI mentor and scenarios, and the user's journal, strategies, alerts and settings. Trade checks, trade reviews,
+weekly/monthly reviews and analytics are worked out from the user's own journal and rules.
+Not connected yet: broker sync and order sending, in-app subscriptions, and reading attached documents.
 
 ## UI refresh — October 2026
 The interface has been refreshed to the approved Edgeline direction without removing application features. The shared design system now uses a premium charcoal/black base, larger rounded surfaces, compact pill controls, pastel gradient primary actions, subtle pastel status accents, and updated mobile/desktop navigation styling. The Overview equity card and onboarding selection states were refined to match the approved mockups while retaining the existing trading workflows and data model.

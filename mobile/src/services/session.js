@@ -6,7 +6,7 @@ import { File, Paths } from 'expo-file-system';
 // blocked store just means a new device session next launch.
 // saveToken(token, persist): with persist = false the token only lives in memory for this run
 // (used when the user signs in without "Remember me").
-const KEY = 'edgeline.session';
+const KEY = 'xospar.session';
 let cached;
 
 function file() { return new File(Paths.document, `${KEY}.json`); }

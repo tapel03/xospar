@@ -1,4 +1,4 @@
-// Sample journal for new accounts (SEED_SAMPLE_DATA=true). Generated from mobile/src/mocks/mock.js.
+// Demo journal, used only when SEED_SAMPLE_DATA=true (demo servers). Production accounts start empty.
 // ageMin = minutes before the seeding reference time, so the sample stays recent whenever a user is created.
 export const SAMPLE = {
  "trades": [

@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.13.0" },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "scripts": {
     "dev": "node --watch --disable-warning=ExperimentalWarning --env-file-if-exists=.env gateway/src/server.js",
     "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env gateway/src/server.js",
@@ -14,6 +16,7 @@
     "@edgeline/shared-types": "*",
     "@fastify/cors": "^10.0.0",
     "fastify": "^5.0.0",
+    "mammoth": "^1.13.0",
     "ws": "^8.18.0"
   }
 }

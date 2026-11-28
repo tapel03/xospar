@@ -3,7 +3,11 @@ import { View, Pressable, ScrollView, Text, TextInput, Platform } from 'react-na
 import Svg, { Polyline, Line } from 'react-native-svg';
 import { colors as c, mono } from '../../../theme/tokens';
 import { Screen, PageTitle, T, Card, Row, AITag, Badge, Button, Bar, Icon, Disclaimer, signed, useLayout } from '../../../components/ui';
-import { corrSyms, corrPeriods, correlationMatrix } from '../data/correlation';
+import { corrSyms as SYMS, corrPeriods, appSymOf } from '../data/correlation';
+import { useCorrelation } from '../components/AssetInsights';
+import { useAssetCandles } from '../hooks/useAssetCandles';
+
+const seen = {};   // period -> matrix, kept while the app is open for the "historical correlation" rows
 
 const LABELS = { '1D': '1 day', '7D': '7 days', '30D': '30 days', '90D': '90 days', '1Y': '1 year' };
 const GREEN_BG = 'rgba(68,214,129,0.24)';
@@ -13,7 +17,7 @@ const HEAD = 78;
 const ROW_H = 42;
 
 const strength = (v) => { const a = Math.abs(v); return a >= 0.7 ? 'Strong' : a >= 0.4 ? 'Moderate' : a >= 0.2 ? 'Weak' : 'No meaningful'; };
-const pct1 = (v) => `${(v * 100).toFixed(1)}%`; // 73.5%, -80.2%
+const pct1 = (v) => (Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : '—'); // 73.5%, -80.2%
 const pct = (v) => Math.round(v * 100);
 const fmtPct = (v) => signed(pct(v), 0, '%');
 // Accepts "-70", "−70", " 70 " and ignores stray characters. Empty or invalid input means "no limit".
@@ -32,21 +36,22 @@ const TAKEAWAYS = {
   'XAUUSD|SILVER': 'Gold and silver usually move together; holding both in the same direction doubles up on one metals view.',
   'AUDUSD|NZDUSD': 'The Aussie and Kiwi are close cousins; both trade on risk appetite and Asia-Pacific data.',
   'EURUSD|GBPUSD': 'Both are USD-quoted majors, so a USD move pushes them the same way.',
-  'USDJPY|JPYX': 'JPYX is the yen index; USDJPY moves against it almost one for one.',
 };
 
-function PairSpark({ i, j, v }) {
-  const pts = useMemo(() => {
-    let a = 50; let b = 50; let s = (i * 31 + j * 17) % 97; const r = () => ((s = (s * 9301 + 49297) % 233280) / 233280);
-    return Array.from({ length: 40 }, () => { const k = r() - 0.5; a += k * 6; b += (k * v + (r() - 0.5) * (1 - Math.abs(v))) * 6; return [a, b]; });
-  }, [i, j, v]);
-  const all = pts.flat(); const mn = Math.min(...all); const mx = Math.max(...all); const W = 280; const H = 90;
-  const y = (q) => 6 + ((mx - q) / (mx - mn || 1)) * (H - 12); const x = (k) => (k / 39) * W;
+/** The two markets' real daily closes, each scaled to its own range, so you can see them move together or apart. */
+function PairSpark({ a, b }) {
+  const ka = useAssetCandles(appSymOf(a), '1D');
+  const kb = useAssetCandles(appSymOf(b), '1D');
+  const W = 280; const H = 90;
+  const norm = (list) => { const xs = (list || []).slice(-40).map((k) => k.c); const mn = Math.min(...xs); const mx = Math.max(...xs); return xs.map((v) => (mx - mn ? (v - mn) / (mx - mn) : 0.5)); };
+  const pa = norm(ka); const pb = norm(kb);
+  if (pa.length < 2 || pb.length < 2) return <T v="caption" muted>{ka || kb ? 'Not enough price history to draw both lines.' : 'Loading prices…'}</T>;
+  const line = (ps) => ps.map((q, k) => `${(k / (ps.length - 1)) * W},${6 + (1 - q) * (H - 12)}`).join(' ');
   return (
     <Svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
       <Line x1={0} x2={W} y1={H / 2} y2={H / 2} stroke={c.border} />
-      <Polyline points={pts.map((p, k) => `${x(k)},${y(p[0])}`).join(' ')} fill="none" stroke={c.text} strokeWidth={2} />
-      <Polyline points={pts.map((p, k) => `${x(k)},${y(p[1])}`).join(' ')} fill="none" stroke={c.muted} strokeWidth={1.5} strokeDasharray="4 3" />
+      <Polyline points={line(pa)} fill="none" stroke={c.text} strokeWidth={2} />
+      <Polyline points={line(pb)} fill="none" stroke={c.muted} strokeWidth={1.5} strokeDasharray="4 3" />
     </Svg>
   );
 }
@@ -99,7 +104,10 @@ function PctInput({ label, value, onChange, placeholder }) {
 }
 
 export default function CorrelationScreen({ go }) {
-  const [period, setPeriod] = useState('1D');
+  const [period, setPeriod] = useState('30D');
+  const data = useCorrelation(period);
+  if (data.status === 'ready') seen[period] = data.matrix;
+  const corrSyms = data.status === 'ready' ? data.symbols : SYMS;
   const [tfOpen, setTfOpen] = useState(false);
   const [sel, setSel] = useState([corrSyms.indexOf('AUDCAD'), corrSyms.indexOf('AUDJPY')]);
   const [focus, setFocus] = useState(null);
@@ -111,17 +119,18 @@ export default function CorrelationScreen({ go }) {
   const [hiIn, setHiIn] = useState('70');
   const { wide } = useLayout();
 
-  const all = useMemo(() => Object.fromEntries(corrPeriods.map((p) => [p, correlationMatrix(p)])), []);
-  const m = all[period];
+  const empty = useMemo(() => corrSyms.map((_, r) => corrSyms.map((__, k) => (r === k ? 1 : null))), [corrSyms]);
+  const m = data.status === 'ready' ? data.matrix : empty;
   const [i, j] = sel; const v = m[i][j]; const a = corrSyms[i]; const b = corrSyms[j];
-  const take = TAKEAWAYS[`${a}|${b}`] || TAKEAWAYS[`${b}|${a}`] || `${strength(v)} ${v >= 0 ? 'positive' : 'negative'} relationship over ${LABELS[period]}. ${Math.abs(v) >= 0.6 ? 'Holding both in the same direction concentrates risk.' : 'Treat as mostly independent positions.'}`;
+  const take = !Number.isFinite(v) ? 'Not enough shared price history for these two over this period.'
+    : TAKEAWAYS[`${a}|${b}`] || TAKEAWAYS[`${b}|${a}`] || `${strength(v)} ${v >= 0 ? 'positive' : 'negative'} relationship over ${LABELS[period]}. ${Math.abs(v) >= 0.6 ? 'Holding both in the same direction concentrates risk.' : 'Treat as mostly independent positions.'}`;
 
   const lo = parseNum(loIn); const hi = parseNum(hiIn);
   const filterActive = lo != null || hi != null;
   // Compare on the one-decimal percent the table shows.
   const p1 = (val) => Math.round(val * 1000) / 10;
-  const isLow = (val) => lo != null && p1(val) < lo;
-  const isHigh = (val) => hi != null && p1(val) > hi;
+  const isLow = (val) => Number.isFinite(val) && lo != null && p1(val) < lo;
+  const isHigh = (val) => Number.isFinite(val) && hi != null && p1(val) > hi;
 
   const colIdx = [...cols].sort((x, y) => x - y);
   const rowIdx = [...rows].sort((x, y) => x - y);
@@ -238,7 +247,7 @@ export default function CorrelationScreen({ go }) {
   /* ---------- Selected pair and top correlations ---------- */
   const compare = useMemo(() => corrSyms
     .map((s2, k) => ({ k, s2, val: m[i][k] }))
-    .filter((x) => x.k !== i && x.k !== j)
+    .filter((x) => x.k !== i && x.k !== j && Number.isFinite(x.val))
     .sort((x, y) => Math.abs(y.val) - Math.abs(x.val))
     .slice(0, 4), [m, i, j]);
 
@@ -246,18 +255,18 @@ export default function CorrelationScreen({ go }) {
     <Card style={{ gap: 12, flex: wide ? 1 : undefined, minWidth: wide ? 300 : undefined }}>
       <T v="caption" muted>Selected pair · {LABELS[period]}</T>
       <T v="h2">{a} ↔ {b}</T>
-      <Row style={{ alignItems: 'flex-end' }} gap={12}><T v="display" mono>{pct1(v)}</T><Badge kind={Math.abs(v) >= 0.7 ? 'solid' : 'neutral'} label={`${strength(v)} ${v >= 0 ? 'positive' : 'negative'}`} /></Row>
-      <PairSpark i={i} j={j} v={v} />
+      <Row style={{ alignItems: 'flex-end' }} gap={12}><T v="display" mono>{pct1(v)}</T>{Number.isFinite(v) ? <Badge kind={Math.abs(v) >= 0.7 ? 'solid' : 'neutral'} label={`${strength(v)} ${v >= 0 ? 'positive' : 'negative'}`} /> : null}</Row>
+      <PairSpark a={a} b={b} />
       <Row gap={16}><Row gap={6}><View style={{ width: 16, height: 2, backgroundColor: c.text }} /><T v="caption">{a}</T></Row><Row gap={6}><View style={{ width: 16, height: 0, borderTopWidth: 1.5, borderStyle: 'dashed', borderColor: c.muted }} /><T v="caption" muted>{b}</T></Row></Row>
 
       <T v="label" style={{ marginTop: 4 }}>Historical correlation</T>
       {corrPeriods.map((p) => {
-        const pv = all[p][i][j];
+        const pv = seen[p] ? seen[p][i][j] : null;
         return (
           <Pressable key={p} onPress={() => setPeriod(p)}>
             <Row gap={10}>
               <T v="small" mono bold={p === period} style={{ width: 32 }}>{p}</T>
-              <Bar value={Math.abs(pv)} max={1} dashed={pv < 0} style={{ flex: 1 }} />
+              <Bar value={Math.abs(pv || 0)} max={1} dashed={pv < 0} style={{ flex: 1 }} />
               <T v="small" mono bold={p === period} style={{ width: 62, textAlign: 'right' }}>{pct1(pv)}</T>
             </Row>
           </Pressable>
@@ -280,7 +289,7 @@ export default function CorrelationScreen({ go }) {
   );
 
   const focusCard = focus != null ? (() => {
-    const ranked = corrSyms.map((s2, k) => ({ k, s2, val: m[focus][k] })).filter((x) => x.k !== focus);
+    const ranked = corrSyms.map((s2, k) => ({ k, s2, val: m[focus][k] })).filter((x) => x.k !== focus && Number.isFinite(x.val));
     const pos = [...ranked].sort((x, y) => y.val - x.val).slice(0, 5);
     const neg = [...ranked].sort((x, y) => x.val - y.val).slice(0, 5);
     const list = (title, items) => (
@@ -313,12 +322,22 @@ export default function CorrelationScreen({ go }) {
     <Screen>
       <PageTitle title="Correlation matrix" onBack={go ? () => go('analytics') : undefined} />
       {filterPanel}
+      {data.status === 'ready' && !(data.available || []).some(Boolean) ? (
+        <Card style={{ marginBottom: 16 }}>
+          <T v="small" muted>Price history is not available right now, so correlations can't be worked out. They fill in automatically once the market data feed answers.</T>
+        </Card>
+      ) : null}
+      {data.status !== 'ready' ? (
+        <Card style={{ marginBottom: 16 }}>
+          <T v="small" muted>{data.status === 'building' ? `Working out ${LABELS[period]} correlations from live prices… ${data.progress || 0}%. The first time takes a few minutes; after that it is cached.` : data.status === 'error' ? data.error : data.status === 'off' ? 'Correlations need the backend.' : 'Loading…'}</T>
+        </Card>
+      ) : null}
       {tablePanel}
       <View style={{ flexDirection: wide ? 'row' : 'column', gap: 16, alignItems: 'flex-start' }}>
         {inspect}
         {focusCard}
       </View>
-      <Disclaimer>Correlations describe past co-movement and change over time. They are not a forecast. Values in this prototype are simulated.</Disclaimer>
+      <Disclaimer>Worked out from real candle returns (hourly for 1 and 7 days, daily for 30 and 90 days, weekly for 1 year). Correlations describe past co-movement and change over time. They are not a forecast.</Disclaimer>
     </Screen>
   );
 }

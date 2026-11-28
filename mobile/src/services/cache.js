@@ -5,7 +5,7 @@ import { File, Paths } from 'expo-file-system';
 // Web: localStorage. Native: one JSON file per key in the app's documents folder (same approach as session.js).
 // Every call is guarded: if storage is blocked or full, the app just keeps working without a saved copy.
 // To use AsyncStorage instead, only this file has to change (keep get / set / remove).
-const PREFIX = 'edgeline.cache.';
+const PREFIX = 'xospar.cache.';
 const safe = (k) => String(k).replace(/[^A-Za-z0-9._-]/g, '_');
 const file = (k) => new File(Paths.document, `${PREFIX}${safe(k)}.json`);
 

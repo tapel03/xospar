@@ -4,9 +4,10 @@ import { useNavigation } from '@react-navigation/native';
 import { colors as c } from '../../../theme/tokens';
 import { Screen, T, Card, Row, Icon, SectionHeader, Disclaimer, money, useLayout } from '../../../components/ui';
 import { ImpactBadge } from '../../../components/domain';
-import { assets } from '../../../mocks/mock';
+import { assets } from '../../../data/assets';
 import { useMarketNews } from '../../news/hooks/useMarketNews';
 import { useEconomicCalendar } from '../../calendar/hooks/useEconomicCalendar';
+import ExpectCard from '../../economics/components/ExpectCard';
 import { userApi } from '../../../services/userApi';
 import { featureFlags } from '../../../app/config';
 import { useStore } from '../../../app/store';
@@ -240,6 +241,14 @@ export default function OverviewScreen({ go }) {
         <StatCard basis={tiles} icon="bar-chart-2" label="Month" value={money(account.month)} tone={tone(account.month)} />
       </Row>
 
+      {/* What to expect this month, in plain words */}
+      <View style={{ marginTop: 16 }}>
+        <ExpectCard
+          onOpen={() => go('economics')}
+          onAsk={(p) => nav.navigate('Main', { tab: 'mentor', prompt: p, ts: Date.now() })}
+        />
+      </View>
+
       {/* Quick actions. zIndex 1: sits underneath the illustration. */}
       <View style={{ zIndex: 1 }}>
         <SectionHeader title="Quick actions" />
@@ -323,7 +332,7 @@ export default function OverviewScreen({ go }) {
       {/* Footer */}
       <View style={{ alignItems: 'center', marginTop: 28, gap: 4 }}>
         <T v="caption" muted>Edgeline · Trade with your edge. Learn from every trade.</T>
-        <Disclaimer style={{ marginTop: 0 }}>Analysis and scenarios for education, not financial advice. {sync.status === 'live' ? 'Balances come from your journal.' : 'Offline: showing sample values.'}</Disclaimer>
+        <Disclaimer style={{ marginTop: 0 }}>Analysis and scenarios for education, not financial advice. {sync.status === 'live' ? 'Balances come from your journal.' : 'Offline: showing your last saved values.'}</Disclaimer>
       </View>
     </Screen>
   );

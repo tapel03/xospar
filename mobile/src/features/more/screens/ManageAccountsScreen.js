@@ -150,7 +150,7 @@ export default function ManageAccountsScreen({ route, navigation }) {
           );
         })}
 
-        <Disclaimer>The broker connection is not live in this prototype. Accounts and passwords are kept in the app's memory only and are lost when the app closes, and no orders are sent yet.</Disclaimer>
+        <Disclaimer>Live broker connections are not available yet. Accounts and passwords are kept in the app's memory only and are lost when the app closes, and no orders are sent yet.</Disclaimer>
       </Screen>
 
       <Sheet

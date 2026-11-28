@@ -6,7 +6,7 @@ import { Screen, PageTitle, T, Card, Grid, Metric, Segmented, Button, Empty, Row
 import { TradeRow, EdgeBadge, ReviewBadge, DirBadge } from '../../../components/domain';
 import ExportSheet from '../../../components/sheet/ExportSheet';
 import JournalFilterSheet, { DEFAULT_JOURNAL_FILTER, applyJournalFilter, countActiveJournal } from '../components/JournalFilterSheet';
-import { fmtPrice, assetBy } from '../../../mocks/mock';
+import { fmtPrice, assetBy } from '../../../data/assets';
 import { useStore } from '../../../app/store';
 
 const COLS = [['Date', 112], ['Asset', 88], ['Direction', 92], ['Strategy', 140], ['Entry', 84], ['Exit', 84], ['Risk', 56], ['R', 64], ['P&L', 100], ['Edge', 100], ['AI review', 110]];
@@ -373,16 +373,20 @@ function CompareCard({ trades }) {
 export default function JournalScreen() {
   const nav = useNavigation();
   const { wide } = useLayout();
-  const { trades } = useStore();
+  const { trades, account } = useStore();
   const [filter, setFilter] = useState(DEFAULT_JOURNAL_FILTER);
   const [filterOpen, setFilterOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const rows = useMemo(() => applyJournalFilter(trades, filter), [trades, filter]);
   const activeFilters = countActiveJournal(filter);
 
-  const n = trades.length; const wins = trades.filter((t) => t.pnl > 0); const losses = trades.filter((t) => t.pnl < 0);
-  const avgR = trades.reduce((a, t) => a + t.r, 0) / n;
-  const adherence = Math.round((trades.filter((t) => t.edge === 'yes').length / n) * 100);
+  // Stats come from closed trades only; open trades have no result yet.
+  const closed = trades.filter((t) => t.status !== 'open' && !String(t.date || '').includes('open'));
+  const n = closed.length; const wins = closed.filter((t) => t.pnl > 0); const losses = closed.filter((t) => t.pnl < 0);
+  const avg = (xs, f) => (xs.length ? xs.reduce((a, t) => a + (Number(f(t)) || 0), 0) / xs.length : 0);
+  const avgR = avg(closed, (t) => t.r);
+  const adherence = n ? Math.round((closed.filter((t) => t.edge === 'yes').length / n) * 100) : 0;
+  const dd = Number(account.drawdown) || 0;
 
   /** What gets exported: the trades currently shown (respecting the filter), plus a summary. */
   const makeDoc = () => {
@@ -414,35 +418,37 @@ export default function JournalScreen() {
     };
   };
 
-  const analyticsBtn = <Button small variant="secondary" icon="pie-chart" label="Analytics" onPress={() => nav.navigate('Main', { tab: 'analytics', ts: Date.now() })} />;
-  const reviewBtn = <Button small variant="secondary" icon="calendar" label="Review" onPress={() => nav.navigate('Review')} />;
-  const exportBtn = <Button small icon="download" label="Export" onPress={() => setExportOpen(true)} />;
+  const analyticsBtn = (style) => <Button small variant="secondary" icon="pie-chart" label="Analytics" style={style} onPress={() => nav.navigate('Main', { tab: 'analytics', ts: Date.now() })} />;
+  const reviewBtn = (style) => <Button small variant="secondary" icon="calendar" label="Review" style={style} onPress={() => nav.navigate('Review')} />;
+  const exportBtn = (style) => <Button small variant="secondary" icon="download" label="Export" style={style} onPress={() => setExportOpen(true)} />;
+  const addBtn = (style) => <Button small icon="plus" label="Add trade" style={style} onPress={() => nav.navigate('AddTrade')} />;
+  // On phones the three secondary buttons share one line equally, and Add trade is a full-width button under them, so nothing is cut off.
+  const cell = { flex: 1, minWidth: 0, paddingHorizontal: 8 };
 
   return (
     <Screen>
       <PageTitle
         title="Trading journal"
         style={wide ? undefined : { marginBottom: 12 }}
-        right={wide ? <>{analyticsBtn}{reviewBtn}{exportBtn}</> : null}
+        right={wide ? <>{analyticsBtn()}{reviewBtn()}{exportBtn()}{addBtn()}</> : null}
       />
-      {/* On phones the buttons sit on their own line: Analytics and Review stay left, Export goes to the far right. */}
       {!wide ? (
-        <Row gap={8} style={{ justifyContent: 'space-between', marginBottom: 16 }}>
-          <Row gap={8}>{analyticsBtn}{reviewBtn}</Row>
-          {exportBtn}
-        </Row>
+        <View style={{ gap: 8, marginBottom: 16 }}>
+          <Row gap={8}>{analyticsBtn(cell)}{reviewBtn(cell)}{exportBtn(cell)}</Row>
+          {addBtn({ alignSelf: 'stretch' })}
+        </View>
       ) : null}
 
       {/* Metric tiles alternate between inverted (white in dark mode, black in light mode) and normal, like the Overview page. */}
       <Grid style={{ marginBottom: 16 }}>
-        <Metric inverted style={RAD} label="Total trades" value={String(n)} sub="This month" />
-        <Metric style={RAD} label="Win rate" value={`${Math.round((wins.length / n) * 100)}%`} sub={`${wins.length} wins, ${losses.length} losses`} />
-        <Metric style={RAD} label="Average R" value={signed(avgR, 2, 'R')} />
-        <Metric style={RAD} label="Average win" value={money(wins.reduce((a, t) => a + t.pnl, 0) / wins.length)} />
-        <Metric style={RAD} label="Average loss" value={money(losses.reduce((a, t) => a + t.pnl, 0) / losses.length)} />
-        <Metric inverted style={RAD} label="Expectancy" value={signed(avgR, 2, 'R')} sub="per trade" />
-        <Metric style={RAD} label="Drawdown" value="−3.2%" sub="from equity peak" />
-        <Metric inverted style={RAD} label="Strategy adherence" value={`${adherence}%`} sub="trades fully on edge" />
+        <Metric inverted style={RAD} label="Closed trades" value={String(n)} sub={trades.length > n ? `${trades.length - n} still open` : 'All time'} />
+        <Metric style={RAD} label="Win rate" value={n ? `${Math.round((wins.length / n) * 100)}%` : '—'} sub={`${wins.length} wins, ${losses.length} losses`} />
+        <Metric style={RAD} label="Average R" value={n ? signed(avgR, 2, 'R') : '—'} />
+        <Metric style={RAD} label="Average win" value={wins.length ? money(avg(wins, (t) => t.pnl)) : '—'} />
+        <Metric style={RAD} label="Average loss" value={losses.length ? money(avg(losses, (t) => t.pnl)) : '—'} />
+        <Metric inverted style={RAD} label="Expectancy" value={n ? signed(avgR, 2, 'R') : '—'} sub="per trade" />
+        <Metric style={RAD} label="Drawdown" value={`${dd < 0 ? '−' : ''}${Math.abs(dd).toFixed(1)}%`} sub="from equity peak" />
+        <Metric inverted style={RAD} label="Strategy adherence" value={n ? `${adherence}%` : '—'} sub="trades fully on edge" />
       </Grid>
 
       <PnLCalendar trades={trades} onOpen={(id) => nav.navigate('TradeDetail', { id })} />

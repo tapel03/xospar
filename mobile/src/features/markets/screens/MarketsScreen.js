@@ -1,18 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Pressable, TextInput, ScrollView, Text, Animated, PanResponder } from 'react-native';
+import { View, Pressable, TextInput, ScrollView, Text, Animated, PanResponder, Image } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { colors as c } from '../../../theme/tokens';
 import { Screen, PageTitle, T, Card, Row, Icon, Empty, Sheet, s as ui, useLayout } from '../../../components/ui';
-import { assets, fmtPrice, assetBy } from '../../../mocks/mock';
+import { assets, fmtPrice } from '../../../data/assets';
 import { useLiveAssets } from '../hooks/useLiveAssets';
+import { useAssetIcon } from '../hooks/useAssetIcons';
 import { useStore } from '../../../app/store';
 
 const CATS = ['All', 'Forex', 'Indices', 'Commodities', 'Stocks', 'Crypto'];
 
-// Simulated quote: replace with a real bid/ask feed in production.
-const SPREAD = { Forex: 0.00009, Commodities: 0.00015, Indices: 0.0002, Stocks: 0.0003, Crypto: 0.0004 };
-const RANGE = { Forex: 0.0045, Commodities: 0.011, Indices: 0.008, Stocks: 0.015, Crypto: 0.03 };
-const seeded = (str, n) => { let h = 7; for (const ch of str + n) h = (h * 31 + ch.charCodeAt(0)) % 9973; return (h % 100) / 100; };
 const pad2 = (n) => String(n).padStart(2, '0');
 
 const clockText = () => {
@@ -27,27 +24,25 @@ function Clock() {
   return <T v="caption" muted mono>{t}</T>;
 }
 
+/** Display numbers for one row, from the live quote. Anything the feed has not sent is null. */
 function quote(a) {
   const forex = a.cat === 'Forex';
   const pdec = forex ? a.dec + 1 : a.dec; // forex quotes carry a fractional pip digit
   const unit = Math.pow(10, -pdec);
-  const spread = a.price * (SPREAD[a.cat] || 0.0002);
-  const prev = a.price / (1 + a.chg / 100);
-  const rng = a.price * (RANGE[a.cat] || 0.01);
-  const high = Math.max(a.price, prev) + rng * (0.2 + seeded(a.sym, 1) * 0.5);
-  const low = Math.min(a.price, prev) - rng * (0.2 + seeded(a.sym, 2) * 0.5);
+  const has = Number.isFinite(a.price);
+  const prev = has && Number.isFinite(a.chg) ? a.price / (1 + a.chg / 100) : null;
   return {
-    forex, pdec,
-    bid: a.price - spread / 2, ask: a.price + spread / 2,
-    spreadPts: Math.max(1, Math.round(spread / unit)),
-    points: Math.round((a.price - prev) / unit),
-    high, low,
+    forex, pdec, has,
+    points: prev !== null ? Math.round((a.price - prev) / unit) : null,
+    diff: prev !== null ? Math.abs(a.price - prev) : null,
+    high: Number.isFinite(a.high) ? a.high : null,
+    low: Number.isFinite(a.low) ? a.low : null,
   };
 }
 
-const fmtQ = (a, k, v) => (k.forex ? v.toFixed(k.pdec) : fmtPrice(a.sym, v));
+const fmtQ = (a, k, v) => (!Number.isFinite(v) ? '—' : k.forex ? v.toFixed(k.pdec) : fmtPrice(a.sym, v));
 
-/* ---------- Asset icons: generic glyphs, no brand logos ---------- */
+/* ---------- Asset icons: the logo from the backend when there is one, otherwise a generic glyph ---------- */
 const AMBER = '#F5B54A';
 const CCY = { USD: '$', EUR: '€', GBP: '£', JPY: '¥', CAD: 'C$', AUD: 'A$', NZD: 'N$', CHF: 'Fr' };
 const ICON_W = 38;
@@ -66,20 +61,40 @@ const Glyph = ({ text, size = 15, color = c.text }) => (
   <Text style={{ color, fontSize: size, fontWeight: '800' }} numberOfLines={1}>{text}</Text>
 );
 
+/** A round remote logo. If there is no address, or the image fails to load, the local glyph is shown instead. */
+function Logo({ uri, size, fallback, style }) {
+  const [bad, setBad] = useState(false);
+  useEffect(() => { setBad(false); }, [uri]);
+  if (!uri || bad) return fallback;
+  return (
+    <Image
+      source={{ uri }}
+      onError={() => setBad(true)}
+      resizeMode="cover"
+      style={[{ width: size, height: size, borderRadius: size / 2, borderWidth: 1.5, borderColor: c.borderStrong, backgroundColor: c.elevated2 }, style]}
+    />
+  );
+}
+
 /** Round icon shown at the left of each market row. */
 function AssetIcon({ a }) {
-  if (a.cat === 'Forex') {
+  const icon = useAssetIcon(a.sym);
+  if (a.cat === 'Forex' && a.sym.includes('/')) {
     const [base, quoteCcy] = a.sym.split('/');
     const sz = 24;
     const txt = (code) => CCY[code] || code[0];
     return (
       <View style={{ width: ICON_W, height: ICON_H }}>
-        <Disc size={sz} bg={c.elevated2} border={c.borderStrong} style={{ position: 'absolute', left: 0, top: 0 }}>
-          <Glyph text={txt(base)} size={txt(base).length > 1 ? 9 : 12} />
-        </Disc>
-        <Disc size={sz} bg={tintOf(c.green, '33')} border={c.bg} style={{ position: 'absolute', left: ICON_W - sz, top: ICON_H - sz }}>
-          <Glyph text={txt(quoteCcy)} size={txt(quoteCcy).length > 1 ? 9 : 12} color={c.green} />
-        </Disc>
+        <Logo uri={icon?.baseIconUrl} size={sz} style={{ position: 'absolute', left: 0, top: 0 }} fallback={(
+          <Disc size={sz} bg={c.elevated2} border={c.borderStrong} style={{ position: 'absolute', left: 0, top: 0 }}>
+            <Glyph text={txt(base)} size={txt(base).length > 1 ? 9 : 12} />
+          </Disc>
+        )} />
+        <Logo uri={icon?.quoteIconUrl} size={sz} style={{ position: 'absolute', left: ICON_W - sz, top: ICON_H - sz, borderColor: c.bg }} fallback={(
+          <Disc size={sz} bg={tintOf(c.green, '33')} border={c.bg} style={{ position: 'absolute', left: ICON_W - sz, top: ICON_H - sz }}>
+            <Glyph text={txt(quoteCcy)} size={txt(quoteCcy).length > 1 ? 9 : 12} color={c.green} />
+          </Disc>
+        )} />
       </View>
     );
   }
@@ -91,6 +106,8 @@ function AssetIcon({ a }) {
     const col = isBtc ? AMBER : isEth ? c.lavender : c.text;
     bg = tintOf(col, '26'); border = tintOf(col, '66');
     body = <Glyph text={isBtc ? '₿' : isEth ? 'Ξ' : a.sym.slice(0, 2)} size={isBtc || isEth ? 16 : 12} color={col} />;
+  } else if (a.sym === 'DXY') {
+    body = <Glyph text="$" size={15} />;
   } else if (a.sym === 'XAU/USD') {
     bg = tintOf(AMBER, '26'); border = tintOf(AMBER, '66');
     body = <Glyph text="Au" size={12} color={AMBER} />;
@@ -104,12 +121,13 @@ function AssetIcon({ a }) {
 
   return (
     <View style={{ width: ICON_W, height: ICON_H, alignItems: 'center', justifyContent: 'center' }}>
-      <Disc size={ICON_H} bg={bg} border={border}>{body}</Disc>
+      <Logo uri={icon?.iconUrl} size={ICON_H} fallback={<Disc size={ICON_H} bg={bg} border={border}>{body}</Disc>} />
     </View>
   );
 }
 
 function Price({ a, k, value, color }) {
+  if (!Number.isFinite(value)) return <T mono muted style={{ fontSize: 20, lineHeight: 26 }}>—</T>;
   if (!k.forex) return <T mono style={{ color, fontSize: 20, fontWeight: '600', lineHeight: 26 }}>{fmtPrice(a.sym, value)}</T>;
   const s = value.toFixed(k.pdec);
   const sup = s.slice(-1); const big = s.slice(-3, -1); const pre = s.slice(0, -3);
@@ -170,8 +188,8 @@ function SwipeRow({ children, onRemove, wide }) {
  */
 function QuoteRow({ a, onPress }) {
   const k = quote(a);
-  const up = a.chg >= 0;
-  const col = up ? c.green : c.red;
+  const up = !Number.isFinite(a.chg) || a.chg >= 0;
+  const col = !Number.isFinite(a.chg) ? c.text : up ? c.green : c.red;
   return (
     <Pressable
       onPress={onPress}
@@ -181,27 +199,20 @@ function QuoteRow({ a, onPress }) {
         <AssetIcon a={a} />
         <View style={{ gap: 2, flexShrink: 1 }}>
           <Row gap={8}>
-            <T v="caption" muted mono>{k.points > 0 ? '+' : ''}{k.points}</T>
-            <T v="caption" mono style={{ color: col, fontWeight: '600' }}>{up ? '+' : '−'}{Math.abs(a.chg).toFixed(2)}%</T>
+            {k.points !== null ? <T v="caption" muted mono>{k.points > 0 ? '+' : ''}{k.points}</T> : null}
+            {Number.isFinite(a.chg) ? <T v="caption" mono style={{ color: col, fontWeight: '600' }}>{up ? '+' : '−'}{Math.abs(a.chg).toFixed(2)}%</T> : <T v="caption" muted>{k.has ? '' : 'waiting for price'}</T>}
           </Row>
           <T v="h2" style={{ fontWeight: '700', fontSize: 17, lineHeight: 22 }}>{a.sym.replace('/', '')}</T>
           <Row gap={6}>
-            <Clock />
-            <T v="caption" muted>↔ {k.spreadPts}</T>
+            {k.has && !a.live ? <T v="caption" muted>saved price</T> : <Clock />}
           </Row>
         </View>
       </View>
 
-      <Row gap={18} style={{ alignItems: 'flex-start' }}>
-        <View style={{ alignItems: 'flex-end', gap: 4 }}>
-          <Price a={a} k={k} value={k.bid} color={col} />
-          <T v="caption" muted mono>L: {fmtQ(a, k, k.low)}</T>
-        </View>
-        <View style={{ alignItems: 'flex-end', gap: 4 }}>
-          <Price a={a} k={k} value={k.ask} color={col} />
-          <T v="caption" muted mono>H: {fmtQ(a, k, k.high)}</T>
-        </View>
-      </Row>
+      <View style={{ alignItems: 'flex-end', gap: 4 }}>
+        <Price a={a} k={k} value={a.price} color={col} />
+        <T v="caption" muted mono>L: {fmtQ(a, k, k.low)}  H: {fmtQ(a, k, k.high)}</T>
+      </View>
     </Pressable>
   );
 }
@@ -221,8 +232,7 @@ function TabText({ label, on, onPress }) {
 function AddRow({ a, onAdd }) {
   const up = a.chg >= 0;
   const col = up ? c.green : c.red;
-  const prev = a.price / (1 + a.chg / 100);
-  const diff = Math.abs(a.price - prev);
+  const k = quote(a);
   return (
     <Pressable
       onPress={onAdd}
@@ -236,7 +246,7 @@ function AddRow({ a, onAdd }) {
       </View>
       <View style={{ alignItems: 'flex-end' }}>
         <T v="h3" mono>{fmtPrice(a.sym, a.price)}</T>
-        <T v="caption" mono style={{ color: col }}>{up ? '▲' : '▼'} {diff.toFixed(a.dec)} ({up ? '+' : '−'}{Math.abs(a.chg).toFixed(2)}%)</T>
+        {k.diff !== null ? <T v="caption" mono style={{ color: col }}>{up ? '▲' : '▼'} {k.diff.toFixed(a.dec)} ({up ? '+' : '−'}{Math.abs(a.chg).toFixed(2)}%)</T> : null}
       </View>
     </Pressable>
   );
@@ -255,6 +265,7 @@ function AddMarketsSheet({ visible, onClose, marketList, addMarket }) {
     const r = assets.filter((a) => !marketList.includes(a.sym) && (cat === 'All' || a.cat === cat) && norm(a.sym + a.name).includes(norm(q)));
     return [...r].sort((x, y) => x.name.localeCompare(y.name));
   }, [marketList, cat, q]);
+  useLiveAssets(visible ? list.map((a) => a.sym) : [], { stream: false });   // one price snapshot for what is listed
 
   return (
     <Sheet visible={visible} onClose={onClose} title="Add markets">
@@ -288,12 +299,26 @@ function AddMarketsSheet({ visible, onClose, marketList, addMarket }) {
 }
 
 export default function MarketsScreen() {
-  useLiveAssets(assets.map((a) => a.sym));   // stream live prices into the list
   const nav = useNavigation();
   const { wide } = useLayout();
   const { marketList, addMarket, removeMarket } = useStore();
   const [editing, setEditing] = useState(false);
-  const mine = useMemo(() => marketList.map((sym) => assetBy(sym)), [marketList]);
+  useLiveAssets(marketList);   // snapshot + live stream for your list
+
+  // Keep each known symbol once. assetBy() falls back to EUR/USD for unknown symbols, which made
+  // several rows share the key "EUR/USD". Here unknown and repeated symbols are simply skipped.
+  const mine = useMemo(() => {
+    const seen = new Set();
+    const out = [];
+    marketList.forEach((sym) => {
+      if (seen.has(sym)) return;
+      const a = assets.find((x) => x.sym === sym);
+      if (!a) return;
+      seen.add(sym);
+      out.push(a);
+    });
+    return out;
+  }, [marketList]);
 
   return (
     <Screen>

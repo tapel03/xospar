@@ -7,6 +7,7 @@ const ROW_H = 40;
 
 /**
  * Select-style dropdown. The option list floats over the page (it never pushes other content down).
+ * The chosen option is filled solid with a tick, so it is clear which one is selected.
  * options: string[]   counts: optional { [option]: number } shown next to each option.
  */
 export default function Dropdown({ value, options, onChange, counts, width = 190, label }) {
@@ -48,7 +49,7 @@ export default function Dropdown({ value, options, onChange, counts, width = 190
           accessibilityLabel={label || 'Filter'}
           style={{ height: 38, borderRadius: 8, borderWidth: 1, borderColor: c.borderStrong, backgroundColor: c.elevated, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}
         >
-          <T v="small">{text(value)}</T>
+          <T v="small" bold>{text(value)}</T>
           <Icon name={pos ? 'chevron-up' : 'chevron-down'} size={14} color={c.muted} />
         </Pressable>
       </View>
@@ -60,15 +61,21 @@ export default function Dropdown({ value, options, onChange, counts, width = 190
               style={{ position: 'absolute', left: pos.x, top: menuTop, width: pos.w, maxHeight: menuMax, borderRadius: 8, borderWidth: 1, borderColor: c.borderStrong, backgroundColor: c.elevated, overflow: 'hidden' }}
             >
               <ScrollView bounces={false} showsVerticalScrollIndicator={false}>
-                {options.map((o, n) => (
-                  <Pressable
-                    key={o}
-                    onPress={() => { onChange(o); close(); }}
-                    style={({ pressed }) => [{ minHeight: ROW_H, paddingHorizontal: 12, justifyContent: 'center', borderTopWidth: n ? 1 : 0, borderTopColor: c.border, backgroundColor: o === value ? c.elevated2 : 'transparent' }, pressed && { opacity: 0.7 }]}
-                  >
-                    <T v="small" bold={o === value}>{text(o)}</T>
-                  </Pressable>
-                ))}
+                {options.map((o, n) => {
+                  const on = o === value;
+                  return (
+                    <Pressable
+                      key={o}
+                      onPress={() => { onChange(o); close(); }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: on }}
+                      style={({ pressed }) => [{ minHeight: ROW_H, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, borderTopWidth: n ? 1 : 0, borderTopColor: c.border, backgroundColor: on ? c.btn : 'transparent' }, pressed && { opacity: 0.7 }]}
+                    >
+                      <T v="small" bold={on} style={{ flexShrink: 1, color: on ? c.btnText : c.text }}>{text(o)}</T>
+                      {on ? <Icon name="check" size={14} color={c.btnText} /> : null}
+                    </Pressable>
+                  );
+                })}
               </ScrollView>
             </View>
           ) : null}

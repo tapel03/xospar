@@ -1,30 +1,30 @@
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
-export const APP_NAME = 'Edgeline';
+export const APP_NAME = 'Xospar';
 export const APP_VERSION = Constants.expoConfig?.version || '1.0.0';
 export const APP_BUILD = String(Constants.expoConfig?.ios?.buildNumber || Constants.expoConfig?.android?.versionCode || '1');
 
 // Replace every value in this block with your real details before release.
 export const CONTACT = {
-  company: 'Edgeline (Pty) Ltd',
-  support: 'support@edgeline.app',
-  owner: 'founder@edgeline.app',
-  website: 'https://edgeline.app',
-  help: 'https://edgeline.app/help',
+  company: 'Xospar (Pty) Ltd',
+  support: 'support@xospar.app',
+  owner: 'founder@xospar.app',
+  website: 'https://xospar.app',
+  help: 'https://xospar.app/help',
   hours: 'We reply within 1 to 2 business days.',
 };
 
 // Replace with your real store listings.
 export const STORE_URL = Platform.select({
   ios: 'https://apps.apple.com/app/id0000000000',
-  android: 'market://details?id=com.edgeline.app',
-  default: 'https://edgeline.app',
+  android: 'market://details?id=com.xospar.app',
+  default: 'https://xospar.app',
 });
 export const SUBSCRIPTIONS_URL = Platform.select({
   ios: 'https://apps.apple.com/account/subscriptions',
   android: 'https://play.google.com/store/account/subscriptions',
-  default: 'https://edgeline.app/account',
+  default: 'https://xospar.app/account',
 });
 
 export const SHARE_MESSAGE = `I use ${APP_NAME} to review my trades against my own rules. Try it: ${CONTACT.website}`;

@@ -1,0 +1,80 @@
+// GET /v1/correlation?period=30D
+// Correlations between the pairs on the app's correlation screen, from real candle returns.
+// Building a matrix needs one candle request per symbol, which a free Twelve Data plan can only
+// serve slowly, so the matrix is built in the background, paced, and cached. The first request
+// answers { status: 'building', progress } and the app polls until it is 'ready'.
+import { loadCandles } from '../../candles/src/routes.js';
+import { candleCache, candleTtlSeconds } from '../../candles/src/cache.js';
+import { correlationMatrix } from './compute.js';
+
+// Screen label -> app symbol. JPY index has no data source, so it is not offered.
+export const CORR_SYMBOLS = [
+  ['AUDCAD', 'AUD/CAD'], ['AUDCHF', 'AUD/CHF'], ['AUDUSD', 'AUD/USD'], ['AUDJPY', 'AUD/JPY'], ['AUDNZD', 'AUD/NZD'],
+  ['CADCHF', 'CAD/CHF'], ['CADJPY', 'CAD/JPY'], ['CHFJPY', 'CHF/JPY'], ['NZDUSD', 'NZD/USD'], ['GBPJPY', 'GBP/JPY'],
+  ['GBPUSD', 'GBP/USD'], ['GBPCAD', 'GBP/CAD'], ['USDCHF', 'USD/CHF'], ['USDJPY', 'USD/JPY'], ['USDCAD', 'USD/CAD'],
+  ['EURUSD', 'EUR/USD'], ['EURJPY', 'EUR/JPY'], ['EURAUD', 'EUR/AUD'], ['EURCAD', 'EUR/CAD'], ['EURNZD', 'EUR/NZD'],
+  ['EURGBP', 'EUR/GBP'], ['GBPAUD', 'GBP/AUD'], ['NZDJPY', 'NZD/JPY'], ['GBPNZD', 'GBP/NZD'], ['GBPCHF', 'GBP/CHF'],
+  ['NZDCAD', 'NZD/CAD'], ['NZDCHF', 'NZD/CHF'], ['SILVER', 'XAG/USD'], ['XAUUSD', 'XAU/USD'], ['DXY', 'DXY'],
+];
+
+// Period -> candle range and how many candles to use.
+const PERIODS = { '1D': ['1H', 24], '7D': ['1H', 120], '30D': ['1D', 30], '90D': ['1D', 90], '1Y': ['1W', 52] };
+const RESULT_TTL = { '1D': 15 * 60_000, '7D': 60 * 60_000, '30D': 6 * 3600_000, '90D': 12 * 3600_000, '1Y': 24 * 3600_000 };
+
+export function createCorrelationSource({ providers, logger, gapMs = 8000 }) {
+  const results = new Map();   // period -> { at, body }
+  const jobs = new Map();      // period -> { done, total }
+
+  async function series(sym, range) {
+    const key = `${sym}|${range}`;
+    const hit = candleCache.get(key);
+    if (hit) return { candles: hit.candles, fetched: false };
+    const res = await loadCandles({ providers, sym, range, logger });
+    if (res.status === 'ready') candleCache.set(key, res, Math.max(candleTtlSeconds(range), 3600));
+    return { candles: res.candles, fetched: res.status !== 'unsupported' };   // 'unsupported' = no provider was asked
+  }
+
+  async function build(period) {
+    const [range, keep] = PERIODS[period];
+    const job = { done: 0, total: CORR_SYMBOLS.length };
+    jobs.set(period, job);
+    const list = [];
+    try {
+      for (const [, sym] of CORR_SYMBOLS) {
+        let candles = [];
+        try {
+          const r = await series(sym, range);
+          candles = r.candles.slice(-(keep + 1));
+          if (r.fetched && gapMs) await new Promise((ok) => setTimeout(ok, gapMs));   // stay under the provider's credit limit
+        } catch (err) { logger?.warn?.(`correlation ${sym}: ${err.message}`); }
+        list.push(candles);
+        job.done++;
+      }
+      const matrix = correlationMatrix(list);
+      const available = list.map((c) => c.length > 8);
+      // With no price data at all (no provider key, provider down) keep the empty answer for 5 minutes only.
+      const at = available.some(Boolean) ? Date.now() : Date.now() - RESULT_TTL[period] + 5 * 60_000;
+      results.set(period, { at, body: { status: 'ready', period, symbols: CORR_SYMBOLS.map(([s]) => s), available, matrix, updatedAt: Date.now() } });
+    } finally { jobs.delete(period); }
+  }
+
+  return {
+    periods: Object.keys(PERIODS),
+    get(period) {
+      const cached = results.get(period);
+      const fresh = cached && Date.now() - cached.at < RESULT_TTL[period];
+      if (!fresh && !jobs.has(period)) build(period).catch((err) => logger?.warn?.(`correlation ${period}: ${err.message}`));
+      if (cached) return { ...cached.body, refreshing: !fresh };
+      const job = jobs.get(period);
+      return { status: 'building', period, progress: job ? Math.round((job.done / job.total) * 100) : 0 };
+    },
+  };
+}
+
+export function correlationRoutes(app, { correlationSource }) {
+  app.get('/v1/correlation', async (req, reply) => {
+    const period = String(req.query.period || '30D');
+    if (!correlationSource.periods.includes(period)) return reply.code(400).send({ error: 'bad_period', period });
+    return correlationSource.get(period);
+  });
+}

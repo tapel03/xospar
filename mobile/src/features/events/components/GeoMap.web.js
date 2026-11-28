@@ -6,8 +6,10 @@ import { MAP_STYLE_URL, HOME, MIN_Z, MAX_Z, MAX_PITCH } from './mapStyle';
 
 // maplibre-gl has no default export in v6: use the namespace, and fall back to .default for older builds.
 const maplibregl = maplibreNs.Map ? maplibreNs : (maplibreNs.default || maplibreNs);
+// The worker is served from public/ (copied there by scripts/copy-map-worker.js).
+try { if (typeof window !== 'undefined' && maplibregl.setWorkerUrl) maplibregl.setWorkerUrl(`${window.location.origin}/maplibre-gl-worker.mjs`); } catch { /* older maplibre */ }
 
-const GLYPH = { geo: '◎', economic: '$', cb: '%', energy: 'ϟ', supply: '⚓', commodities: '◍', industry: '⌘', corporate: '↗', disaster: '≋' };
+const GLYPH = { economic: '$', cb: '%', jobs: '☺', inflation: '↑', speech: '❝', energy: 'ϟ' };
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // The map's own stylesheet and the pulse animation, added once.
