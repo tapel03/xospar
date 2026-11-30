@@ -1,0 +1,11 @@
+node_modules
+**/node_modules
+.env
+.env.*
+app-code.zip
+backend
+docs
+infra
+mobile/android/.gradle
+mobile/android/app/build
+mobile/android/build
