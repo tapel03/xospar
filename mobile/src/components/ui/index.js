@@ -190,6 +190,7 @@ export const signed = (v, d = 2, suf = '') => `${v >= 0 ? '+' : '−'}${Math.abs
 export const money = (v) => `${v >= 0 ? '+' : '−'}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export function Delta({ value, suffix = '%', decimals = 2, size = 13, style }) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return <T mono muted style={[{ fontSize: size }, style]}>—</T>;
   const up = value >= 0;
   return <T mono style={[{ fontSize: size, fontWeight: up ? '700' : '400' }, style]}>{up ? '▲ ' : '▼ '}{signed(value, decimals, suffix)}</T>;
 }
@@ -216,17 +217,18 @@ export function Button({ label, onPress, variant = 'primary', icon, style, disab
 }
 
 /**
- * Pill selector. inverted: the selected option is white in dark mode and black in light mode,
- * like the inverted cards on the Overview page.
+ * Pill selector. The selected option is a solid fill (white in dark mode, black in light mode) with
+ * contrasting bold text, so it is easy to see which one is chosen.
+ * inverted: kept for older screens; it looks the same as the default now.
  */
 export function Segmented({ options, value, onChange, style, scroll, counts, inverted }) {
   const items = options.map((o) => {
     const on = o === value;
     const onBox = inverted ? { backgroundColor: c.white, borderWidth: 1, borderColor: c.white } : s.segOn;
-    const onText = inverted ? c.black : c.white;
+    const onText = inverted ? c.black : c.btnText;
     return (
-      <Pressable key={o} onPress={() => onChange(o)} style={[s.seg, on && onBox]} accessibilityState={{ selected: on }}>
-        <Text style={{ color: on ? onText : c.muted, fontWeight: on ? '700' : '500', fontSize: 13 }}>
+      <Pressable key={o} onPress={() => onChange(o)} style={[s.seg, on && onBox]} accessibilityRole="button" accessibilityState={{ selected: on }}>
+        <Text style={{ color: on ? onText : c.muted, fontWeight: on ? '800' : '500', fontSize: 13 }}>
           {o}{counts && counts[o] != null ? `  ${counts[o]}` : ''}
         </Text>
       </Pressable>
@@ -242,11 +244,13 @@ export function Segmented({ options, value, onChange, style, scroll, counts, inv
   return <View style={[s.segWrap, style]}>{items}</View>;
 }
 
+/** Choice chip. When selected it is filled solid and shows a tick, so it is clear which ones are on. */
 export function Chip({ label, on, onPress, icon, style }) {
+  const fg = on ? c.btnText : c.text;
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [s.chip, on && s.chipOn, pressed && { opacity: 0.7 }, style]} accessibilityState={{ selected: !!on }}>
-      {icon ? <Icon name={icon} size={14} color={on ? c.white : c.text} /> : null}
-      <Text style={{ color: on ? c.white : c.text, fontSize: 13, fontWeight: on ? '700' : '500' }}>{label}</Text>
+    <Pressable onPress={onPress} style={({ pressed }) => [s.chip, on && s.chipOn, pressed && { opacity: 0.7 }, style]} accessibilityRole="button" accessibilityState={{ selected: !!on }}>
+      {on ? <Icon name="check" size={14} color={fg} /> : icon ? <Icon name={icon} size={14} color={fg} /> : null}
+      <Text style={{ color: fg, fontSize: 13, fontWeight: on ? '800' : '500' }}>{label}</Text>
     </Pressable>
   );
 }
@@ -355,19 +359,26 @@ export function PageTitle({ kicker, title, right, onBack, style }) {
   );
 }
 
-/** Modal sheet. It has no close icon: tap outside it (or press Back on Android) to close. */
-export function Sheet({ visible, onClose, title, children, footer }) {
+/**
+ * Modal sheet. It has no close icon: tap outside it (or press Back on Android) to close.
+ * tall: the sheet always has the same large height, however little is inside it, so it never
+ * collapses or jumps between tabs. The content scrolls inside and the footer stays at the bottom.
+ */
+export function Sheet({ visible, onClose, title, children, footer, tall }) {
   const { wide } = useLayout();
+  const size = tall
+    ? (wide ? { width: 560, borderRadius: 16, height: '88%' } : { height: '85%' })
+    : (wide ? { width: 560, borderRadius: 16, maxHeight: '88%' } : { maxHeight: '92%' });
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
         <View style={[s.backdrop, wide && { justifyContent: 'center', alignItems: 'center' }]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
-          <View style={[s.sheet, wide ? { width: 560, borderRadius: 16, maxHeight: '88%' } : { maxHeight: '92%' }]}>
+          <View style={[s.sheet, size]}>
             <View style={{ paddingHorizontal: 16, paddingVertical: 18, borderBottomWidth: 1, borderBottomColor: c.border }}>
               <T v="h2">{title}</T>
             </View>
-            <ScrollView contentContainerStyle={{ padding: 16, gap: 16 }} keyboardShouldPersistTaps="handled">{children}</ScrollView>
+            <ScrollView style={tall ? { flex: 1 } : undefined} contentContainerStyle={{ padding: 16, gap: 16 }} keyboardShouldPersistTaps="handled">{children}</ScrollView>
             {footer ? <View style={{ padding: 16, borderTopWidth: 1, borderTopColor: c.border }}>{footer}</View> : null}
           </View>
         </View>
@@ -432,7 +443,7 @@ export const Skeleton = ({ height = 14, width = '100%', style }) => (
 export const s = themed(() => ({
   card: { backgroundColor: c.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: c.border, overflow: 'hidden', shadowColor: '#000000', shadowOpacity: 0.07, shadowRadius: 14, shadowOffset: { width: 0, height: 7 }, elevation: 3 },
   gradientCard: { backgroundColor: c.gradB, borderColor: c.borderStrong, shadowOpacity: 0.18 },
-  ai: { backgroundColor: c.elevated, borderLeftWidth: 2, borderLeftColor: c.lavender },
+  ai: { backgroundColor: c.elevated, borderLeftWidth: 2, borderLeftColor: c.borderStrong },
   tag: { borderWidth: 1, borderColor: c.border, backgroundColor: c.elevated, borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3 },
   tagText: { color: c.text, fontSize: 11, fontWeight: '700', letterSpacing: 0.3 },
   badge: { borderWidth: 1, borderColor: c.border, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 4, alignSelf: 'flex-start', backgroundColor: c.elevated },
@@ -441,9 +452,11 @@ export const s = themed(() => ({
   btnSm: { minHeight: 38, paddingHorizontal: 13, borderRadius: radius.btnSm },
   segWrap: { flexDirection: 'row', backgroundColor: c.surface, borderWidth: 1, borderColor: c.border, borderRadius: 999, padding: 3, gap: 2, alignSelf: 'flex-start' },
   seg: { paddingHorizontal: 12, minHeight: 36, borderRadius: 999, justifyContent: 'center' },
-  segOn: { backgroundColor: c.elevated2, borderWidth: 1, borderColor: c.borderStrong },
+  // Selected pill: solid fill, the same colour as primary buttons.
+  segOn: { backgroundColor: c.btn, borderWidth: 1, borderColor: c.btn },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 36, paddingHorizontal: 12, borderRadius: 18, borderWidth: 1, borderColor: c.borderStrong },
-  chipOn: { backgroundColor: c.elevated2, borderColor: c.borderStrong },
+  // Selected chip: solid fill, the same colour as primary buttons.
+  chipOn: { backgroundColor: c.btn, borderColor: c.btn },
   // Dark: a slightly lifted tile. Light: white with a soft shadow, the same as the other cards.
   metric: { flexGrow: 1, flexBasis: 150, padding: 16, backgroundColor: c.glow ? c.elevated : c.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: c.border, ...(c.glow ? null : { shadowColor: '#000000', shadowOpacity: 0.07, shadowRadius: 14, shadowOffset: { width: 0, height: 7 }, elevation: 3 }) },
   checkBox: { width: 24, height: 24, borderRadius: 6, borderWidth: 1, borderColor: c.borderStrong, alignItems: 'center', justifyContent: 'center', marginTop: 1 },

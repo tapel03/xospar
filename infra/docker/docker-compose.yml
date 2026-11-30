@@ -4,6 +4,7 @@ services:
     build: { context: ../.., dockerfile: infra/docker/Dockerfile.service }
     env_file: ../../backend/.env
     ports: ["4000:4000"]
+    restart: unless-stopped
     environment: { DATA_FILE: /data/edgeline.db }
     volumes: ["edgeline-data:/data"]   # accounts and journals survive container rebuilds
   # Not used yet. The backend keeps prices, cache and quotas in memory today. These are here for

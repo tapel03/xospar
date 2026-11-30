@@ -44,7 +44,7 @@ export function registerRoutes(app, ctx) {
   candlesRoutes(app, { providers, logger });
   newsRoutes(app, { newsSource });
   moodRoutes(app, { newsSource });
-  aiRoutes(app, { router, quota });
+  aiRoutes(app, { router, quota, db, bus, providers, calendarSource, logger, config });
   iconsRoutes(app, { config, logger });
   if (calendarSource) calendarRoutes(app, { calendarSource });
   // Registered last: its /v1/:coll routes are parametric, so every static /v1 route above wins.

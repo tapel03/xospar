@@ -38,6 +38,7 @@ export default function MoreScreen({ go }) {
     { icon: byKey('map').icon, label: byKey('map').label, onPress: () => go('map') },
     { icon: byKey('news').icon, label: byKey('news').label, onPress: () => go('news') },
     { icon: byKey('calendar').icon, label: byKey('calendar').label, onPress: () => go('calendar') },
+    { icon: byKey('economics').icon, label: byKey('economics').label, onPress: () => go('economics') },
     { icon: 'hash', label: 'Correlation matrix', onPress: () => go('correlation') },
   ];
   const alertsGroup = [

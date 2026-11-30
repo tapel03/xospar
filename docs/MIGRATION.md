@@ -60,7 +60,7 @@ It was an empty scaffold (every file a one-line stub), so it is replaced by `bac
 - **Quota.** Twelve Data is polled only for symbols a client is watching (the old app polled all 29 pairs every 15 seconds).
 - **Crypto fallback.** If the Binance stream goes quiet and Twelve Data is configured, crypto falls back to polling it, then switches back.
 - **News.** One GDELT call per 2 minutes, shared by `/v1/news` and `/v1/mood`; the last good batch is served if GDELT fails.
-- **AI.** Anthropic is preferred when its key is set, Free.ai otherwise. The model is `ANTHROPIC_MODEL` (the old hard-coded `claude-3-5-sonnet-20241022` is gone). Adds a message size cap and a daily quota per client.
+- **AI.** OpenRouter only: `OPENROUTER_API_KEY_1` is the main key and `_2`, `_3`... are backups tried in order (see the README).
 - **Removed as dead duplicates:** `components/store.js` (a copy of the CandleIcon already inside `Frame.js`) and `data/mapStyle.js` (an older copy of `components/mapStyle.js`).
 
 ## Not done

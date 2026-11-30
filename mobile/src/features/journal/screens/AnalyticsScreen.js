@@ -2,14 +2,12 @@ import React, { useMemo, useState } from 'react';
 import { View, Pressable } from 'react-native';
 import Svg, { Polyline, Polygon, Line, Circle, Defs, LinearGradient, Stop, Text as SvgText } from 'react-native-svg';
 import { colors as c, mono } from '../../../theme/tokens';
-import { Screen, PageTitle, T, Card, Row, Grid, Metric, Segmented, AITag, Button, Stat, Sheet, Chip, Icon, signed, money, useLayout } from '../../../components/ui';
-import { analytics as sampleAnalytics } from '../../../mocks/mock';
+import { Screen, PageTitle, T, Card, Row, Grid, Metric, Segmented, AITag, Button, Stat, Sheet, Chip, Icon, Empty, signed, money, useLayout } from '../../../components/ui';
 import { useStore } from '../../../app/store';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-// Points per period: the server sends one balance per day; the offline sample has 21 points for 30 days.
-const PERIODS_LIVE = { 'Last 7 days': 7, 'Last 14 days': 14, 'Last 30 days': 30 };
-const PERIODS_SAMPLE = { 'Last 7 days': 6, 'Last 14 days': 11, 'Last 30 days': 21 };
+// Points per period: the server sends one balance per day.
+const PERIODS = { 'Last 7 days': 7, 'Last 14 days': 14, 'Last 30 days': 30 };
 // The last point of every series is today.
 const dateLabel = (offsetFromEnd) => { const d = new Date(); d.setDate(d.getDate() - offsetFromEnd); return `${d.getDate()} ${MONTHS[d.getMonth()]}`; };
 const k = (v) => `$${(v / 1000).toFixed(1)}k`;
@@ -148,13 +146,31 @@ function BreakdownRow({ b, maxR, totalTrades, tag }) {
 }
 
 export default function AnalyticsScreen({ go }) {
+  const { analytics: live, sync } = useStore();
+  if (!live || !live.sampleSize) {
+    return (
+      <Screen>
+        <PageTitle title="Analytics" />
+        <Empty
+          icon="pie-chart"
+          title={sync.status === 'offline' && !live ? 'Analytics need a connection' : 'No closed trades yet'}
+          body={sync.status === 'offline' && !live
+            ? 'Your statistics are worked out on the server. Connect to the internet to see them.'
+            : 'Win rate, expectancy, your equity curve and the breakdowns appear here once you have closed trades in your journal.'}
+          action={go ? 'Open journal' : undefined}
+          onAction={go ? () => go('journal') : undefined}
+        />
+      </Screen>
+    );
+  }
+  return <AnalyticsView go={go} analytics={live} />;
+}
+
+function AnalyticsView({ go, analytics }) {
   const { wide } = useLayout();
   const [f, setF] = useState({ period: 'Last 30 days', strategy: 'All', edge: 'All trades' });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [dim, setDim] = useState('Strategy');
-  const { analytics: live } = useStore();
-  const analytics = live || sampleAnalytics;
-  const PERIODS = live ? PERIODS_LIVE : PERIODS_SAMPLE;
   const m = analytics.metrics;
   const set = (key) => (v) => setF((p) => ({ ...p, [key]: v }));
   const activeCount = (f.period !== 'Last 30 days' ? 1 : 0) + (f.strategy !== 'All' ? 1 : 0) + (f.edge !== 'All trades' ? 1 : 0);
@@ -184,7 +200,7 @@ export default function AnalyticsScreen({ go }) {
         <Stat label="Trades" value={String(d.trades)} size="h3" />
         <Stat label="Win rate" value={`${d.winRate}%`} size="h3" />
         <Stat label="Expectancy" value={d.expectancy} size="h3" />
-        <Stat label="P&L"><T v="h3" mono bold={d.pnl > 0}>{d.pnl > 0 ? '▲ +' : '▼ −'}${Math.abs(d.pnl).toLocaleString()}</T></Stat>
+        <Stat label="P&L"><T v="h3" mono bold={d.pnl > 0}>{d.pnl >= 0 ? '▲ +' : '▼ −'}${Math.abs(d.pnl).toLocaleString()}</T></Stat>
       </Row>
     </View>
   );
@@ -237,7 +253,7 @@ export default function AnalyticsScreen({ go }) {
           <Metric label="Win rate" value={`${m.winRate}%`} />
           <Metric label="Expectancy" value={m.expectancy} />
           <Metric label="Profit factor" value={String(m.profitFactor)} />
-          <Metric label="Average R" value={`+${m.avgR}R`} />
+          <Metric label="Average R" value={signed(m.avgR, 2, 'R')} />
           <Metric label="Average win" value={m.avgWin} />
           <Metric label="Average loss" value={m.avgLoss} />
           <Metric label="Max drawdown" value={m.maxDD} />
@@ -280,7 +296,17 @@ export default function AnalyticsScreen({ go }) {
 
       <Card ai style={{ marginTop: 16 }}>
         <Row style={{ marginBottom: 6 }}><AITag label="Insight" /></Row>
-        <T>Your London-session trades have a higher average R (+0.88R) than your New York-session trades (−0.31R) over the selected period. 9 of 13 New York trades were off-edge.</T>
+        <T>{(() => {
+          const ses = (analytics.breakdowns.Session || []).filter((x) => x.trades >= 2).sort((x, y) => y.avgR - x.avgR);
+          const on = analytics.onEdge; const off = analytics.offEdge;
+          if (ses.length >= 2 && ses[0].avgR - ses[ses.length - 1].avgR > 0.3) {
+            const b = ses[0]; const w = ses[ses.length - 1];
+            return `Your ${b.label} trades average ${signed(b.avgR, 2, 'R')} against ${signed(w.avgR, 2, 'R')} in ${w.label} (${b.trades} and ${w.trades} trades).`;
+          }
+          if (on.trades && off.trades) return `Trades that followed your rules average ${signed(on.avgR, 2, 'R')}; trades that broke them average ${signed(off.avgR, 2, 'R')} (${off.trades} of ${on.trades + off.trades}).`;
+          if (best && rows.length > 1) return `${best.label} is your strongest ${dim.toLowerCase()} so far at ${signed(best.avgR, 2, 'R')} per trade.`;
+          return 'Keep journaling: insights appear once there are enough trades to compare.';
+        })()}</T>
         <Row style={{ marginTop: 12 }}><Button small variant="secondary" icon="hash" label="Open correlation matrix" onPress={() => go && go('correlation')} /></Row>
       </Card>
 

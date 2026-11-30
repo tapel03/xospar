@@ -15,6 +15,7 @@ import AlertsScreen from '../features/alerts/screens/AlertsScreen';
 import AnalyticsScreen from '../features/journal/screens/AnalyticsScreen';
 import NewsScreen from '../features/news/screens/NewsScreen';
 import CalendarScreen from '../features/calendar/screens/CalendarScreen';
+import EconomicsScreen from '../features/economics/screens/EconomicsScreen';
 import CorrelationScreen from '../features/markets/screens/CorrelationScreen';
 import SettingsScreen from '../features/more/screens/SettingsScreen';
 import MoreScreen from '../features/more/screens/MoreScreen';
@@ -22,7 +23,7 @@ import MoreScreen from '../features/more/screens/MoreScreen';
 const SCREENS = {
   overview: OverviewScreen, markets: MarketsScreen, journal: JournalScreen, mentor: MentorScreen,
   strategy: StrategyScreen, map: EventsMapScreen, news: NewsScreen, alerts: AlertsScreen, analytics: AnalyticsScreen,
-  calendar: CalendarScreen, settings: SettingsScreen, correlation: CorrelationScreen, more: MoreScreen,
+  calendar: CalendarScreen, economics: EconomicsScreen, settings: SettingsScreen, correlation: CorrelationScreen, more: MoreScreen,
 };
 
 // How long a tab's skeleton stays up the first time it is opened. The very first tab after launch stays a little longer.

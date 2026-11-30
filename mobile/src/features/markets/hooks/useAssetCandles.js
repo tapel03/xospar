@@ -43,8 +43,8 @@ function load(sym, range) {
 
 /**
  * Real candles for the asset detail chart, in the shape CandleChart already uses ({ i, o, h, l, c }).
- * Returns null until the backend (or the saved copy) has data, so the screen keeps showing its sample candles
- * for assets with no live source (indices).
+ * Returns null until the backend (or the saved copy) has data; the chart shows a placeholder until then
+ * (and for assets with no candle source).
  */
 export function useAssetCandles(sym, range) {
   const [candles, setCandles] = useState(() => memory.get(keyOf(sym, range))?.list || null);

@@ -5,49 +5,52 @@ import { colors as c } from '../../../theme/tokens';
 import { Frame } from '../../../navigation/Frame';
 import { Screen, PageTitle, T, Card, Row, Chip, Segmented, Field, Button, Icon, Sheet, Disclaimer, Stat } from '../../../components/ui';
 import { KV } from '../../../components/domain';
-import { assets, allSetups, assetBy, fmtPrice, account as sampleAccount } from '../../../mocks/mock';
-import { riskBaseOf } from '../../trading/risk';
+import { assets, assetBy, fmtPrice } from '../../../data/assets';
+import { allSetups } from '../../../data/setups';
+import { riskBaseOf, riskLimitFor, vpu } from '../../trading/risk';
+import { useLiveAssets } from '../../markets/hooks/useLiveAssets';
 import { useStore } from '../../../app/store';
 
 const EMOTIONS = ['Calm', 'Confident', 'Anxious', 'Frustrated', 'FOMO', 'Bored', 'Tired'];
 const CONDITIONS = ['Trending', 'Ranging', 'Volatile', 'News-driven', 'Quiet'];
 const COOLDOWN = 10;
-const EQUITY = sampleAccount.equity; // default argument only; the screen passes the user's own base: the risk base from Settings is used when it has been set
+const EQUITY = 10000; // default argument only; the screen always passes the user's own risk base
 
 /* ---------- helpers ---------- */
 const num = (s) => parseFloat(String(s).replace(',', '.'));
 const usd = (v) => `$${Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const sizeDec = (a) => (a.cat === 'Stocks' ? 0 : a.cat === 'Indices' ? 1 : a.cat === 'Crypto' ? 3 : 2);
 const sizeUnit = (a) => (a.cat === 'Stocks' ? 'shares' : a.cat === 'Indices' ? 'contracts' : a.cat === 'Crypto' ? 'units' : 'lots');
-// Simulated: dollars gained or lost per 1.0 of price movement, per 1 unit of size.
-const vpu = (a) => (a.cat === 'Forex' ? (a.sym.startsWith('USD/') ? 100000 / a.price : 100000) : a.sym === 'XAU/USD' ? 100 : a.sym === 'WTI' ? 1000 : 1);
-const riskMoney = (t) => Math.abs(num(t.entry) - num(t.stop)) * num(t.size) * vpu(assetBy(t.asset));
+const riskMoney = (t) => Math.abs(num(t.entry) - num(t.stop)) * num(t.size) * vpu(assetBy(t.asset), num(t.entry));
+/** Trading session for the current time (UTC hours): Asia, London, then New York. */
+const sessionNow = (d = new Date()) => { const h = d.getUTCHours(); return h >= 7 && h < 12 ? 'London' : h >= 12 && h < 21 ? 'New York' : 'Asia'; };
 const riskText = (money, unit, base = EQUITY) => (unit === '$' ? money.toFixed(2) : ((money / base) * 100).toFixed(2));
 
 function makeTicket(sym, dir, maxRisk, o = {}, unit = '%', base = EQUITY) {
   const a = assetBy(sym);
   const fx = (v) => v.toFixed(a.dec);
   const buy = dir === 'Long';
-  const entry = o.entry || fx(a.price);
+  const entry = o.entry || (Number.isFinite(a.price) ? fx(a.price) : '');
   const e = num(entry);
-  const stop = o.stop || fx(buy ? e * 0.9975 : e * 1.0025);
-  const target = o.target || fx(buy ? e * 1.005 : e * 0.995);
+  const has = Number.isFinite(e) && e > 0;
+  const stop = o.stop || (has ? fx(buy ? e * 0.9975 : e * 1.0025) : '');
+  const target = o.target || (has ? fx(buy ? e * 1.005 : e * 0.995) : '');
   const dist = Math.abs(e - num(stop));
   let size = o.size;
   if (!size) {
     // Default size = what risks your per-trade limit (on your risk base) at the default stop.
-    const raw = ((maxRisk / 100) * base) / (dist * vpu(a) || 1);
+    const raw = ((maxRisk / 100) * base) / (dist * vpu(a, e) || 1);
     size = isFinite(raw) && raw > 0 ? raw.toFixed(sizeDec(a)) : '1';
     if (!(num(size) > 0)) size = Math.pow(10, -sizeDec(a)).toFixed(sizeDec(a));
   }
-  const m = dist * num(size) * vpu(a);
+  const m = dist * num(size) * vpu(a, e);
   return { asset: sym, dir, entry, stop, target, size, riskUnit: unit, risk: isFinite(m) ? riskText(m, unit, base) : '' };
 }
 
 function calc(f, base = EQUITY) {
   const a = assetBy(f.asset);
   const e = num(f.entry); const s = num(f.stop); const t = num(f.target); const z = num(f.size);
-  const v = vpu(a);
+  const v = vpu(a, e);
   const risk$ = Math.abs(e - s) * z * v;
   const reward$ = Math.abs(t - e) * z * v;
   return { a, e, s, t, z, risk$, reward$, riskPct: (risk$ / base) * 100, rr: risk$ > 0 ? reward$ / risk$ : 0 };
@@ -68,25 +71,32 @@ function ticketErrors(f) {
 }
 
 export default function AddTradeScreen({ route, navigation }) {
-  const { settings, addTrade, strategies, trades, account } = useStore();
-  const base = riskBaseOf(settings, account.equity || EQUITY); // risk % is worked out from this fixed amount, not live equity
+  const { settings, addTrade, strategies, trades, account, marketList } = useStore();
+  const base = riskBaseOf(settings, account.equity || Number(settings.startingBalance) || EQUITY); // risk % is worked out from this fixed amount, not live equity
   const init = route.params?.draft || {};
   const [lockedAsset] = useState(!!init.asset); // opened from a chart: the market is fixed
 
   const [f, setF] = useState(() => {
     const sym = init.asset || 'EUR/USD';
     const dir = init.dir || 'Long';
-    const s0 = strategies.find((s) => s.name === init.strategy) || strategies.find((s) => s.status === 'Active' && s.markets.includes(sym)) || strategies[0];
+    const s0 = strategies.find((s) => s.name === init.strategy) || strategies.find((s) => s.status === 'Active' && (s.markets || []).includes(sym)) || strategies[0];
     return {
-      ...makeTicket(sym, dir, settings.maxRisk, init, '%', base),
-      strategy: s0 ? s0.name : '', setup: init.setup || (s0 && s0.setups[0]) || allSetups[0],
+      ...makeTicket(sym, dir, riskLimitFor(settings, strategies, s0 && s0.name), init, '%', base),
+      strategy: s0 ? s0.name : '', setup: init.setup || (s0 && (s0.setups || [])[0]) || allSetups[0],
       reason: '', thesis: '', emotion: 'Calm', condition: 'Ranging', meets: 'Yes',
     };
   });
+  // Live price for the chosen market; fills the ticket in if it opened before a price had arrived.
+  useLiveAssets([f.asset]);
+  const livePx = assetBy(f.asset).price;
+  useEffect(() => {
+    if (Number.isFinite(livePx) && !f.entry) setF((p) => (p.entry ? p : { ...p, ...makeTicket(p.asset, p.dir, riskLimitFor(settings, strategies, p.strategy), {}, p.riskUnit, base) }));
+  }, [livePx, f.entry]);   // eslint-disable-line react-hooks/exhaustive-deps
   const [stage, setStage] = useState('entry'); // entry | strategy | reason | chart | conflict | result
   const [open, setOpen] = useState(true);
   const [conflict, setConflict] = useState([]);
   const [reason, setReason] = useState('');
+  const [coolingOk, setCoolingOk] = useState(false);
   const [left, setLeft] = useState(COOLDOWN);
   const [shot, setShot] = useState(null);
   const [result, setResult] = useState(null); // { ok, id, reasons }
@@ -98,6 +108,7 @@ export default function AddTradeScreen({ route, navigation }) {
   // One strategy with one setup: nothing to choose, so skip that step.
   const skipStrategy = strategies.length === 1 && !!strat && strat.setups.length === 1;
   const stratName = skipStrategy ? strat.name : f.strategy;
+  const limit = riskLimitFor(settings, strategies, stratName); // this strategy's own per-trade limit, or the one in Settings
   const setupName = skipStrategy ? strat.setups[0] : f.setup;
   const steps = ['entry', ...(skipStrategy ? [] : ['strategy']), 'reason', 'chart'];
   const idx = steps.indexOf(stage);
@@ -121,7 +132,7 @@ export default function AddTradeScreen({ route, navigation }) {
     const r = num(v); const e = num(p.entry); const z = num(p.size);
     const m = p.riskUnit === '$' ? r : (r / 100) * base;
     const pa = assetBy(p.asset);
-    const d = m / (z * vpu(pa));
+    const d = m / (z * vpu(pa, e));
     if (isFinite(d) && d > 0 && isFinite(e)) {
       const s = p.dir === 'Long' ? e - d : e + d;
       if (s > 0) n.stop = s.toFixed(pa.dec);
@@ -141,7 +152,7 @@ export default function AddTradeScreen({ route, navigation }) {
     return n;
   });
 
-  const pickAsset = (sym) => setF((p) => ({ ...p, ...makeTicket(sym, p.dir, settings.maxRisk, {}, p.riskUnit, base) }));
+  const pickAsset = (sym) => setF((p) => ({ ...p, ...makeTicket(sym, p.dir, riskLimitFor(settings, strategies, p.strategy), {}, p.riskUnit, base) }));
   const set = (key) => (v) => setF((p) => ({ ...p, [key]: v }));
 
   /* ---------- navigation helpers ---------- */
@@ -182,7 +193,7 @@ export default function AddTradeScreen({ route, navigation }) {
     if (!strat) return out;
     if (!strat.setups.includes(setupName)) out.push(`This trade uses a ${setupName} entry, but your documented ${stratName} strategy does not include ${setupName} setups.`);
     if (!strat.markets.includes(f.asset)) out.push(`${f.asset} is not one of the markets for ${stratName}.`);
-    if (k.riskPct > settings.maxRisk + 0.0001) out.push(`Risk of ${k.riskPct.toFixed(2)}% is above your ${settings.maxRisk}% per-trade limit.`);
+    if (k.riskPct > limit + 0.0001) out.push(`Risk of ${k.riskPct.toFixed(2)}% is above your ${limit}% per-trade limit.`);
     if (!skipStrategy && f.meets === 'No') out.push('You marked this trade as not meeting your edge.');
     return out;
   };
@@ -194,20 +205,26 @@ export default function AddTradeScreen({ route, navigation }) {
     if (fails.length) { setResult({ ok: false, reasons: fails }); setStage('result'); return; }
 
     const off = issues().length > 0;
-    const id = 'T-' + String(Date.now()).slice(-4);
+    const id = 'T-' + Date.now().toString(36).toUpperCase();
     const rMultiple = Math.abs(k.t - k.e) / (Math.abs(k.e - k.s) || 1);
     addTrade({
-      id, date: 'Today, open', asset: f.asset, dir: f.dir, strategy: stratName, setup: setupName, session: 'London', tf: '15m',
-      entry: k.e, exit: k.e, stop: k.s, target: k.t, size: `${f.size} ${unit}`, risk: Number(k.riskPct.toFixed(2)),
+      id, date: 'Today, open', asset: f.asset, dir: f.dir, strategy: stratName, setup: setupName, session: sessionNow(), tf: init.tf || '15m',
+      entry: k.e, exit: k.e, stop: k.s, target: k.t, size: `${f.size} ${unit}`, risk: Number(k.riskPct.toFixed(2)), riskLimit: limit,
       r: 0, pnl: 0, edge: off ? 'no' : (!skipStrategy && f.meets === 'Partially') ? 'partial' : 'yes', review: 'pending', emotion: f.emotion,
       thesis: (f.thesis || f.reason || 'No thesis written.') + (overrideReason ? ` [Override reason: ${overrideReason}]` : ''),
-      verdict: off ? 'bad' : 'valid-loss', plannedR: rMultiple, screenshot: shot ? shot.uri : null,
+      ...(off ? { verdict: 'bad' } : {}), plannedR: rMultiple, screenshot: shot ? shot.uri : null,
     });
     setResult({ ok: true, id });
     setStage('result');
   };
 
   const submit = () => {
+    if (Number(settings.coolingUntil) > Date.now() && !coolingOk) {
+      setResult({ ok: false, cooling: true, reasons: ['Cooling-off mode is on until ' + new Date(Number(settings.coolingUntil)).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }) + '. Tap Place trade again if you still want to log it.'] });
+      setCoolingOk(true);
+      setStage('result');
+      return;
+    }
     const list = issues();
     if (list.length && settings.tradeWarnings) { setConflict(list); setReason(''); setStage('conflict'); } else place();
   };
@@ -249,7 +266,7 @@ export default function AddTradeScreen({ route, navigation }) {
       {!lockedAsset ? (
         <View style={{ gap: 8 }}>
           <T v="label">Change market</T>
-          <Row style={{ flexWrap: 'wrap' }} gap={6}>{assets.slice(0, 8).map((x) => <Chip key={x.sym} label={x.sym} on={f.asset === x.sym} onPress={() => pickAsset(x.sym)} />)}</Row>
+          <Row style={{ flexWrap: 'wrap' }} gap={6}>{[...new Set([...(marketList || []), f.asset])].filter((sym) => assets.some((x) => x.sym === sym)).slice(0, 12).map((sym) => <Chip key={sym} label={sym} on={f.asset === sym} onPress={() => pickAsset(sym)} />)}</Row>
         </View>
       ) : null}
 
@@ -266,7 +283,7 @@ export default function AddTradeScreen({ route, navigation }) {
             <Segmented options={['%', '$']} value={f.riskUnit} onChange={(u) => update({ riskUnit: u })} />
           </Row>
           <Field value={f.risk} onChangeText={onRisk} keyboardType="decimal-pad" style={{ flexBasis: 'auto', flexGrow: 0 }}
-            hint={f.riskUnit === '%' ? `≈ ${usd(k.risk$ || 0)} · limit ${settings.maxRisk}% of ${usd(base)}` : `≈ ${(k.riskPct || 0).toFixed(2)}% of ${usd(base)} · limit ${settings.maxRisk}%`} />
+            hint={f.riskUnit === '%' ? `≈ ${usd(k.risk$ || 0)} · limit ${limit}% of ${usd(base)}` : `≈ ${(k.riskPct || 0).toFixed(2)}% of ${usd(base)} · limit ${limit}%`} />
         </View>
       </Row>
 
@@ -281,7 +298,7 @@ export default function AddTradeScreen({ route, navigation }) {
             <Stat label="Potential reward" value={usd(k.reward$)} size="h3" />
             <Stat label="Reward : risk" value={`${k.rr.toFixed(2)} : 1`} size="h3" />
           </Row>
-          {k.riskPct > settings.maxRisk + 0.0001 ? <T v="caption" bold style={{ marginTop: 8 }}>⚠ {k.riskPct.toFixed(2)}% is above your {settings.maxRisk}% per-trade limit.</T> : null}
+          {k.riskPct > limit + 0.0001 ? <T v="caption" bold style={{ marginTop: 8 }}>⚠ {k.riskPct.toFixed(2)}% is above your {limit}% per-trade limit.</T> : null}
         </Card>
       ) : warnBox(errs)}
     </>
@@ -364,8 +381,8 @@ export default function AddTradeScreen({ route, navigation }) {
       <>
         <View style={{ alignItems: 'center', gap: 8, paddingTop: 4 }}>
           <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: c.red, alignItems: 'center', justifyContent: 'center' }}><Icon name="x" size={30} color={c.black} /></View>
-          <T v="h1">Trade not placed</T>
-          <T small muted style={{ textAlign: 'center' }}>Nothing was sent. Fix the points below and try again.</T>
+          <T v="h1">{result.cooling ? 'Cooling off' : 'Trade not placed'}</T>
+          <T small muted style={{ textAlign: 'center' }}>{result.cooling ? 'You asked to pause new trades. Nothing was sent.' : 'Nothing was sent. Fix the points below and try again.'}</T>
         </View>
         {warnBox(result.reasons)}
       </>

@@ -18,7 +18,7 @@ const providers = createProviders(config);
 const bus = createBus();
 const ingestor = startIngestor({ config, providers, bus, logger });
 const newsSource = createNewsSource(config, logger);
-const router = createAiRouter(config.ai);
+const router = createAiRouter(config.ai, undefined, { logger });
 const quota = createQuota({ dailyLimit: config.ai.dailyQuota });
 const calendarSource = createCalendarSource(config, logger);
 const db = openDb(config.data.file);
@@ -32,6 +32,7 @@ logger.info(`listening on http://${config.host}:${config.port}  (ws at /ws)`);
 logger.info(`user data in ${config.data.file}; ${alertEngine.size()} price alerts watched`);
 for (const [name, h] of Object.entries(ingestor.health())) logger.info(`feed ${name}: ${h.status}${h.error ? ` (${h.error})` : ''}`);
 if (!router.available().length) logger.warn('no AI provider configured: /v1/ai/chat will answer 503');
+else logger.info(`AI providers, in fallback order: ${router.available().join(' -> ')}`);
 
 const shutdown = async () => { prices.close(); alertEngine.stop(); ingestor.stop(); await app.close(); db.close(); process.exit(0); };
 process.on('SIGINT', shutdown);

@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View, Pressable, Alert, Platform, Linking, Share, Text } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
+import * as DocumentPicker from 'expo-document-picker';
+import { File, Paths } from 'expo-file-system';
 import { colors as c, themed, useMode, setMode } from '../../../theme/tokens';
 import { Screen, PageTitle, T, Card, Row, Segmented, Toggle, Badge, Button, Icon, AITag, Disclaimer, Sheet, Field, Mark, useLayout } from '../../../components/ui';
 import Dropdown from '../../../components/ui/Dropdown';
@@ -114,10 +116,10 @@ const INTENSITY = ['Light', 'Balanced', 'Strict'];
 const INTENSITY_NOTE = { Light: 'Only flags clear rule breaks.', Balanced: 'Flags rule breaks and recurring patterns.', Strict: 'Flags every deviation, including timing and emotional state.' };
 const SEVERITY = ['Low', 'Medium', 'High', 'Off'];
 
-// Trade execution: what Edgeline is allowed to do on your MetaTrader accounts.
+// Trade execution: what Xospar is allowed to do on your MetaTrader accounts.
 const EXEC_MODES = ['Off', 'Demo only', 'Live'];
 const EXEC_NOTE = {
-  Off: 'Edgeline only reads your account and journals your trades. No orders are sent.',
+  Off: 'Xospar only reads your account and journals your trades. No orders are sent.',
   'Demo only': 'Orders you confirm are sent to demo accounts only. Live accounts stay read-only.',
   Live: 'Orders you confirm are sent to your accounts, including live accounts with real money.',
 };
@@ -131,6 +133,56 @@ function SeverityRow({ label, initial }) {
     <View style={{ paddingVertical: 8, gap: 8 }}>
       <T v="h3" style={{ fontWeight: '500' }}>{label}</T>
       <Segmented options={SEVERITY} value={v} onChange={(x) => setSetting(key, x)} />
+    </View>
+  );
+}
+
+/** The picker gives a temporary file. Copy it into the app's documents folder so it is still there next time. */
+function keepSound(uri, name) {
+  if (Platform.OS === 'web') return uri;
+  try {
+    const ext = (/\.[A-Za-z0-9]+$/.exec(name || '') || ['.mp3'])[0];
+    const dest = new File(Paths.document, `sound-${Date.now()}${ext}`);
+    new File(uri).copy(dest);
+    return dest.uri;
+  } catch (e) {
+    return uri;
+  }
+}
+
+/**
+ * Lets the user choose a sound file from the device for alerts or notifications.
+ * nameKey / uriKey are the setting names that hold the file name and where the copy is kept.
+ */
+function SoundRow({ title, nameKey, uriKey }) {
+  const { settings, setSetting } = useStore();
+  const [msg, setMsg] = useState('');
+  const name = settings[nameKey];
+
+  const pick = async () => {
+    setMsg('');
+    try {
+      const res = await DocumentPicker.getDocumentAsync({ type: 'audio/*', copyToCacheDirectory: true });
+      if (!res.canceled && res.assets && res.assets.length) {
+        const a = res.assets[0];
+        setSetting(uriKey, keepSound(a.uri, a.name));
+        setSetting(nameKey, a.name || 'Custom sound');
+      }
+    } catch (e) {
+      setMsg('Could not open your files. Check that Xospar is allowed to access them.');
+    }
+  };
+  const clear = () => { setSetting(uriKey, null); setSetting(nameKey, null); };
+
+  return (
+    <View style={{ paddingVertical: 8, gap: 6 }}>
+      <T v="h3" style={{ fontWeight: '500' }}>{title}</T>
+      <T v="small" muted numberOfLines={1}>{name || 'Default sound'}</T>
+      <Row style={{ flexWrap: 'wrap' }} gap={8}>
+        <Button small variant="secondary" icon="music" label={name ? 'Change sound' : 'Choose from device'} onPress={pick} />
+        {name ? <Button small variant="ghost" icon="rotate-ccw" label="Use default" onPress={clear} /> : null}
+      </Row>
+      {msg ? <T v="caption" bold>⚠  {msg}</T> : null}
     </View>
   );
 }
@@ -181,10 +233,8 @@ export default function SettingsScreen() {
   const refer = async () => {
     try { await Share.share({ message: SHARE_MESSAGE }); } catch (e) { flash('Sharing is not available here.'); }
   };
-  const choosePlan = (p) => {
-    setSetting('plan', p.key);
-    flash(`Switched to ${p.key}. Billing is not connected in this prototype, so nothing was charged.`);
-  };
+  // In-app purchases are not connected yet, so the plan is not changed and nothing is charged.
+  const choosePlan = (p) => flash(`${p.key} subscriptions open soon. Every feature is available to you in the meantime.`);
 
   // Turning on Live asks first, because orders then reach real-money accounts.
   const changeExecMode = (v) => {
@@ -244,7 +294,7 @@ export default function SettingsScreen() {
           </Row>
           <T v="caption" muted>Your choice is saved. Translations are being added, so some screens may stay in English for now.</T>
         </Sub>
-        <Sub title="Appearance" note="Choose how Edgeline looks.">
+        <Sub title="Appearance" note={`Choose how ${APP_NAME} looks.`}>
           <Row style={{ justifyContent: 'space-between', paddingVertical: 6 }} gap={12}>
             <View style={{ flex: 1 }}><T v="h3" style={{ fontWeight: '500' }}>Theme</T><T v="small" muted>{mode === 'light' ? 'Light mode is on.' : 'Dark mode is on.'}</T></View>
             <Segmented options={['Light', 'Dark']} value={mode === 'light' ? 'Light' : 'Dark'} onChange={(v) => setMode(v.toLowerCase())} />
@@ -260,10 +310,10 @@ export default function SettingsScreen() {
     ),
     Connections: (
       <View>
-        <Sub first title="Status" note="What Edgeline is connected to right now. These update by themselves.">
+        <Sub first title="Status" note={`What ${APP_NAME} is connected to right now. These update by themselves.`}>
           <StatusRow
             icon="cloud"
-            title="Your Edgeline account"
+            title={`Your ${APP_NAME} account`}
             note={sync.status === 'live' ? 'Journal, alerts, strategies and chats are saved to your account.' : sync.status === 'loading' ? 'Connecting to your account…' : `Changes are not being saved.${sync.error ? ` (${sync.error})` : ''}`}
             badge={syncBadge[0]}
             kind={syncBadge[1]}
@@ -273,7 +323,7 @@ export default function SettingsScreen() {
           <StatusRow
             icon="activity"
             title="Live prices"
-            note={featureFlags.useBackend ? 'Streams prices into Markets and your charts while the app is open.' : 'Turned off. The app is showing sample prices.'}
+            note={featureFlags.useBackend ? 'Streams prices into Markets and your charts while the app is open.' : 'Turned off in this build, so no live prices are shown.'}
             badge={priceBadge[0]}
             kind={priceBadge[1]}
           />
@@ -314,7 +364,7 @@ export default function SettingsScreen() {
           </Row>
         </Sub>
 
-        <Sub title="Trade execution" note="Lets Edgeline send the trades you confirm to your MetaTrader account, like a personal trading bot.">
+        <Sub title="Trade execution" note={`Lets ${APP_NAME} send the trades you confirm to your MetaTrader account, like a personal trading bot.`}>
           <View style={{ paddingVertical: 8, gap: 8 }}>
             <T v="h3" style={{ fontWeight: '500' }}>Execution mode</T>
             <T v="small" muted>{EXEC_NOTE[execMode] || EXEC_NOTE.Off}</T>
@@ -334,7 +384,7 @@ export default function SettingsScreen() {
               <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start', paddingVertical: 6 }} gap={12}>
                 <View style={{ flex: 1, paddingTop: 10 }}>
                   <T v="h3" style={{ fontWeight: '500' }}>Connection bridge</T>
-                  <T v="small" muted>The service that links Edgeline to MT4 and MT5.</T>
+                  <T v="small" muted>{`The service that links ${APP_NAME} to MT4 and MT5.`}</T>
                 </View>
                 <Dropdown label="Connection bridge" width={190} value={val('bridge', BRIDGES[0])} options={BRIDGES} onChange={(v) => setSetting('bridge', v)} />
               </Row>
@@ -365,7 +415,7 @@ export default function SettingsScreen() {
             </>
           ) : null}
 
-          <Disclaimer>Orders are not sent yet in this prototype. These settings control how the feature will behave once your broker connection is switched on. Start on a demo account.</Disclaimer>
+          <Disclaimer>Orders are not sent to brokers yet. These settings control how the feature will behave once your broker connection is switched on. Start on a demo account.</Disclaimer>
         </Sub>
       </View>
     ),
@@ -399,7 +449,7 @@ export default function SettingsScreen() {
         </Sub>
         <Sub title="Billing">
           <LinkRow icon="credit-card" title="Manage billing" note="Change or cancel in your store account" onPress={() => open(SUBSCRIPTIONS_URL)} />
-          <LinkRow icon="rotate-ccw" title="Restore purchases" note="Already subscribed on another device?" onPress={() => flash('Restore is not connected in this prototype.')} last />
+          <LinkRow icon="rotate-ccw" title="Restore purchases" note="Already subscribed on another device?" onPress={() => flash('There are no purchases to restore yet. Subscriptions open soon.')} last />
         </Sub>
       </View>
     ),
@@ -450,6 +500,11 @@ export default function SettingsScreen() {
           <Toggle label="News alerts" value={st2.newsAlerts} onChange={(v) => setSetting('newsAlerts', v)} />
           <Toggle label="Event alerts" value={st2.eventAlerts} onChange={(v) => setSetting('eventAlerts', v)} />
         </Sub>
+        <Sub title="Sounds" note="Choose your own sound from your device (mp3, wav, m4a and other audio files).">
+          <SoundRow title="Alert sound" nameKey="alertSoundName" uriKey="alertSoundUri" />
+          <SoundRow title="Notification sound" nameKey="notifSoundName" uriKey="notifSoundUri" />
+          <Disclaimer>The sound plays while the app is open. Sounds for push messages that arrive while the app is closed are set by your phone's own system settings.</Disclaimer>
+        </Sub>
         <Sub title="Delivery" note="Lowest severity that reaches you, per channel">
           {[['In-app', 'Low'], ['Push', 'Medium'], ['Sound', 'High'], ['Email', 'High']].map(([ch, lvl]) => <SeverityRow key={ch} label={ch} initial={lvl} />)}
           <Disclaimer>Your own price alerts always fire, whatever you set here.</Disclaimer>
@@ -472,9 +527,9 @@ export default function SettingsScreen() {
         <Sub title="Sync">
           <T v="small" muted>
             {sync.status === 'live'
-              ? 'Your journal, alerts, strategies, chats and settings are saved to your Edgeline account.'
+              ? `Your journal, alerts, strategies, chats and settings are saved to your ${APP_NAME} account.`
               : sync.status === 'loading' ? 'Connecting to your account…'
-              : `Offline. The app is showing sample data and changes are not saved.${sync.error ? ` (${sync.error})` : ''}`}
+              : 'Offline. You are seeing your last saved data and changes are not being saved to your account. Check your connection and try again.'}
           </T>
           <Row style={{ flexWrap: 'wrap', paddingTop: 8 }} gap={8}>
             {sync.status !== 'live' ? <Button small variant="secondary" icon="refresh-cw" label="Try again" onPress={reload} /> : null}
@@ -482,7 +537,7 @@ export default function SettingsScreen() {
           </Row>
         </Sub>
         <Sub title="Your account">
-          <T v="small" muted>Deleting your account removes your profile, journal, alerts, chats and connected broker accounts from Edgeline, then starts a fresh one.</T>
+          <T v="small" muted>{`Deleting your account removes your profile, journal, alerts, chats and connected broker accounts from ${APP_NAME}, then starts a fresh one.`}</T>
           <View style={{ paddingTop: 8, alignSelf: 'flex-start' }}>
             <DangerButton icon="trash-2" label="Delete account" onPress={askDelete} />
           </View>
@@ -498,7 +553,7 @@ export default function SettingsScreen() {
           <LinkRow icon="alert-triangle" title="Report a problem" onPress={() => mail(CONTACT.support, `${APP_NAME}: problem report`)} last />
         </Sub>
         <Sub title="Spread the word">
-          <LinkRow icon="gift" title="Refer a friend" note="Share Edgeline with another trader" onPress={refer} />
+          <LinkRow icon="gift" title="Refer a friend" note={`Share ${APP_NAME} with another trader`} onPress={refer} />
           <LinkRow icon="star" title="Rate us" note="Tell others what you think in the store" onPress={() => open(STORE_URL)} last />
         </Sub>
         <Sub title="Contact details">
@@ -539,7 +594,7 @@ export default function SettingsScreen() {
           <LinkRow icon="users" title="House rules" onPress={() => nav.navigate('Legal', { doc: 'rules' })} />
           <LinkRow icon="code" title="Licenses" note="Open-source software and data we use" onPress={() => nav.navigate('Legal', { doc: 'licenses' })} last />
         </Sub>
-        <Disclaimer>Edgeline provides analysis and scenarios for education, not financial advice.</Disclaimer>
+        <Disclaimer>{`${APP_NAME} provides analysis and scenarios for education, not financial advice.`}</Disclaimer>
       </View>
     ),
   };

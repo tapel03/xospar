@@ -3,7 +3,8 @@ import { View, Animated, PanResponder } from 'react-native';
 import { colors as c } from '../../../theme/tokens';
 import { Frame } from '../../../navigation/Frame';
 import { Screen, PageTitle, T, Card, Row, Icon, Empty, Button } from '../../../components/ui';
-import { useStore } from '../../../app/store';
+import KeepDeletedPicker from '../components/KeepDeletedPicker';
+import { useStore, daysLeft } from '../../../app/store';
 
 const AMBER = '#F5B54A';
 // Colours are read when used, so they follow the light/dark theme.
@@ -13,16 +14,7 @@ const CAT = {
   get Events() { return { color: c.lavender, label: 'Events' }; },
 };
 // Title, category and quick action for each notification.
-const META = {
-  x1: { cat: 'Events', title: 'High-impact event soon', cta: { label: 'See today’s events', go: ['Main', { tab: 'calendar' }] } },
-  x2: { cat: 'Market', title: 'Price left its usual range', cta: { label: 'Open chart', go: ['AssetDetail', { sym: 'EUR/USD' }] } },
-  x3: { cat: 'Risk', title: 'Trade conflicts with your edge', cta: { label: 'Review strategy', go: ['Main', { tab: 'strategy' }] } },
-  x4: { cat: 'Risk', title: 'Daily risk limit reached', cta: { label: 'Risk settings', go: ['Main', { tab: 'settings' }] } },
-  x5: { cat: 'Market', title: 'Oil volatility is rising', cta: { label: 'Open WTI chart', go: ['AssetDetail', { sym: 'WTI' }] } },
-  x6: { cat: 'Risk', title: 'USD exposure building up', cta: { label: 'Open analytics', go: ['Main', { tab: 'analytics' }] } },
-  x7: { cat: 'Risk', title: 'Three off-edge trades in a row', cta: { label: 'Open journal', go: ['Main', { tab: 'journal' }] } },
-};
-const groupOf = (n) => (n.time.includes(':') ? 'Today' : n.time === 'Yesterday' ? 'Yesterday' : 'Earlier');
+const groupOf = (n) => (String(n.time || '').includes(':') ? 'Today' : n.time === 'Yesterday' ? 'Yesterday' : 'Earlier');
 const tint = (hex, a = '26') => `${hex}${a}`;
 
 /** Swipe a card left or right to dismiss it. A strip shows behind the card while dragging. */
@@ -68,8 +60,8 @@ function SwipeAway({ children, onDismiss }) {
 
 function Item({ n, onDismiss, onGo }) {
   const [open, setOpen] = useState(false);
-  // Server notifications carry their own category, title and action; the sample ones use META.
-  const meta = META[n.id] || { cat: CAT[n.cat] ? n.cat : 'Market', title: n.title || n.text, cta: n.cta || null };
+  // Notifications carry their own category, title and action.
+  const meta = { cat: CAT[n.cat] ? n.cat : 'Market', title: n.title || n.text, cta: n.cta || null };
   const cat = CAT[meta.cat];
 
   return (
@@ -113,7 +105,7 @@ function Item({ n, onDismiss, onGo }) {
 }
 
 export default function NotificationsScreen({ navigation }) {
-  const { notifications, dismissNotification } = useStore();
+  const { notifications, dismissNotification, deletedNotifications, restoreNotification, purgeNotification, keepDays } = useStore();
 
   const groups = useMemo(() => {
     const g = {};
@@ -136,6 +128,29 @@ export default function NotificationsScreen({ navigation }) {
             ))}
           </View>
         ))}
+
+        {deletedNotifications.length ? (
+          <View style={{ marginTop: 20, gap: 8 }}>
+            <T v="label" muted>Recently dismissed</T>
+            {deletedNotifications.map((n) => {
+              const left = daysLeft(n.deletedAt, keepDays);
+              return (
+                <Card key={n.id} pad={12} style={{ opacity: 0.9 }}>
+                  <T v="small" bold numberOfLines={2}>{n.title || n.text}</T>
+                  <T v="caption" muted>{left} day{left === 1 ? '' : 's'} left</T>
+                  <Row style={{ marginTop: 8, flexWrap: 'wrap' }}>
+                    <Button small variant="secondary" icon="rotate-ccw" label="Restore" onPress={() => restoreNotification(n.id)} />
+                    <Button small variant="ghost" icon="trash-2" label="Delete now" onPress={() => purgeNotification(n.id)} />
+                  </Row>
+                </Card>
+              );
+            })}
+          </View>
+        ) : null}
+
+        <Card pad={14} style={{ marginTop: 20 }}>
+          <KeepDeletedPicker />
+        </Card>
       </Screen>
     </Frame>
   );

@@ -6,7 +6,7 @@ import { featureFlags } from '../../app/config';
 export const OTP_LENGTH = 6;
 export const TERMS_VERSION = '2026-10-27';
 
-// With EXPO_PUBLIC_USE_BACKEND=false the screens run on sample behaviour: any login works and the code is 123456.
+// Development only (EXPO_PUBLIC_USE_BACKEND=false, see app/config.js): any login works and the code is 123456.
 const demo = !featureFlags.useBackend;
 const SAMPLE_CODE = '123456';
 const wait = (ms = 450) => new Promise((r) => setTimeout(r, ms));
@@ -38,7 +38,7 @@ export const authApi = {
   async verifyOtp({ target, code, purpose, challenge }) {
     if (demo) {
       await wait();
-      if (code !== SAMPLE_CODE) throw new Error(`Wrong code. In sample mode use ${SAMPLE_CODE}.`);
+      if (code !== SAMPLE_CODE) throw new Error(`Wrong code. In offline development mode use ${SAMPLE_CODE}.`);
       return { token: 'sample-token', resetToken: 'sample-reset' };
     }
     return http.post('/v1/auth/otp/verify', { target, code, purpose, challenge });

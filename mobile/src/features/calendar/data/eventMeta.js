@@ -1,5 +1,5 @@
 // Filter options and per-event details for the economic calendar.
-// Simulated: replace with the fields from a real economic calendar feed.
+// Events come from the backend (Forex Factory feed via /v1/calendar).
 
 export const IMPACTS = ['High', 'Medium', 'Low'];
 export const EVENT_TYPES = ['Growth', 'Inflation', 'Employment', 'Central Bank', 'Bonds', 'Housing', 'Consumer Surveys', 'Business Surveys', 'Speeches', 'Misc'];
@@ -8,26 +8,12 @@ export const VIEWS = ['Today', 'Tomorrow', 'Today+Tomorrow', 'Yesterday', 'This 
 
 export const DEFAULT_FILTER = { impacts: [...IMPACTS], types: [...EVENT_TYPES], ccys: [...CURRENCIES], view: 'This Week' };
 
-// offset = days from today (0 today, 1 tomorrow, -1 yesterday).
-export const EVENT_META = {
-  e0: { type: 'Growth', ccy: 'USD', offset: -1 },
-  e1: { type: 'Inflation', ccy: 'USD', offset: 0 },
-  e2: { type: 'Speeches', ccy: 'USD', offset: 0 },
-  e3: { type: 'Central Bank', ccy: 'EUR', offset: 1 },
-  e4: { type: 'Growth', ccy: 'GBP', offset: 2 },
-  e5: { type: 'Misc', ccy: 'USD', offset: 2 },
-  e6: { type: 'Misc', ccy: 'CAD', offset: 4 },
-};
-
-// An event from yesterday so the Yesterday view has something to show.
-export const EXTRA_EVENTS = [
-  { id: 'e0', time: '14:30', day: 'Yesterday', label: 'US Retail Sales (Sep)', impact: 'High', tag: 'USD', note: '+0.6% vs +0.3%' },
-];
-
 // Live events (from the backend) carry their own type, currency and day offset.
-export const metaOf = (e) => (e.offset !== undefined && e.type
-  ? { type: EVENT_TYPES.includes(e.type) ? e.type : 'Misc', ccy: e.ccy || e.tag, offset: e.offset }
-  : EVENT_META[e.id] || { type: 'Misc', ccy: CURRENCIES.includes(e.tag) ? e.tag : 'USD', offset: 0 });
+export const metaOf = (e) => ({
+  type: EVENT_TYPES.includes(e.type) ? e.type : 'Misc',
+  ccy: e.ccy || e.tag,
+  offset: e.offset !== undefined ? e.offset : 0,
+});
 
 const inView = (offset, view) => {
   if (view === 'Today') return offset === 0;

@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, TextInput, Pressable, ScrollView, Image, Animated, Easing, Platform } from 'react-native';
 import { colors as c } from '../../../theme/tokens';
 import { T, Icon } from '../../../components/ui';
+import { useVoiceInput } from '../hooks/useVoiceInput';
+import { MAX_FILE_MB } from '../attachments';
 
 const MIN_H = 22; // one line of text
 const MAX_H = 132; // six lines, then the text scrolls inside the box
@@ -10,39 +12,47 @@ const WEB = Platform.OS === 'web';
 export const sizeLabel = (b) => (!b ? '' : b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / (1024 * 1024)).toFixed(1)} MB`);
 export const isPdf = (f) => /pdf/i.test(f.mime || '') || /\.pdf$/i.test(f.name || '');
 
+const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
 const timing = (v, to, ms = 180) => Animated.timing(v, { toValue: to, duration: ms, easing: Easing.out(Easing.cubic), useNativeDriver: false });
 const clamp01 = { extrapolate: 'clamp' };
 
 /** An attached file or photo. While it is uploading it is dimmed and shows a progress bar. */
-export function FileChip({ f, onRemove }) {
+export function FileChip({ f, onRemove, onPress }) {
   const enter = useRef(new Animated.Value(0)).current;
+  const [broken, setBroken] = useState(false); // the photo is no longer on this device (for example after a reinstall)
   useEffect(() => { Animated.timing(enter, { toValue: 1, duration: 180, useNativeDriver: true }).start(); }, []);
   const uploading = f.status === 'uploading';
+  const failed = f.status === 'error';
+  const thumb = f.kind === 'image' && !broken && !failed;   // photos show as a small picture, everything else as a name card
   const pct = Math.round((f.progress || 0) * 100);
   return (
     <Animated.View
       style={{
         opacity: enter, transform: [{ scale: enter.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1] }) }],
-        width: f.kind === 'image' ? 64 : 168, height: 64, borderRadius: 12, borderWidth: 1, borderColor: c.borderStrong,
+        width: thumb ? 64 : failed ? 210 : 168, height: 64, borderRadius: 12, borderWidth: 1, borderColor: failed ? c.red : c.borderStrong,
         backgroundColor: c.elevated2, overflow: 'hidden', justifyContent: 'center',
       }}
     >
-      {f.kind === 'image' ? (
-        <Image source={{ uri: f.uri }} style={{ width: '100%', height: '100%' }} resizeMode="cover" accessibilityLabel={f.name} />
+      {thumb ? (
+        <Pressable onPress={onPress} disabled={!onPress} accessibilityRole={onPress ? 'button' : 'image'} accessibilityLabel={onPress ? `View photo ${f.name}` : f.name} style={{ width: '100%', height: '100%' }}>
+          <Image source={{ uri: f.uri }} style={{ width: '100%', height: '100%' }} resizeMode="cover" onError={() => setBroken(true)} />
+        </Pressable>
       ) : (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10 }}>
-          <Icon name={isPdf(f) ? 'file-text' : 'file'} size={18} />
+          <Icon name={failed ? 'alert-circle' : isPdf(f) ? 'file-text' : 'file'} size={18} color={failed ? c.red : undefined} />
           <View style={{ flex: 1 }}>
             <T v="caption" numberOfLines={1} style={{ fontWeight: '600' }}>{f.name}</T>
-            <T v="caption" muted numberOfLines={1}>{uploading ? `Uploading ${pct}%` : sizeLabel(f.size) || 'File'}</T>
+            <T v="caption" muted={!failed} numberOfLines={2} style={failed ? { color: c.red } : null}>{failed ? f.error : uploading ? `Uploading ${pct}%${f.size ? ` · ${sizeLabel(f.size)}` : ''}` : broken ? 'Photo not on this device' : `${sizeLabel(f.size) || 'File'} · Ready`}</T>
           </View>
         </View>
       )}
       {uploading ? (
         <>
           <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: `${c.bg}66` }} />
+          {thumb ? <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' }}><T v="caption" style={{ color: '#FFFFFF', fontWeight: '700' }}>{pct}%</T></View> : null}
           <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 3, backgroundColor: c.border }}>
-            <View style={{ width: `${pct}%`, height: 3, backgroundColor: c.lavender }} />
+            <View style={{ width: `${pct}%`, height: 3, backgroundColor: c.text }} />
           </View>
         </>
       ) : null}
@@ -54,6 +64,9 @@ export function FileChip({ f, onRemove }) {
     </Animated.View>
   );
 }
+
+/** A small row for the recording timer. */
+const Row2 = ({ style, children }) => <View style={[{ flexDirection: 'row', alignItems: 'center', gap: 6 }, style]}>{children}</View>;
 
 function ToolBtn({ icon, label, onPress, disabled }) {
   return (
@@ -70,16 +83,94 @@ function ToolBtn({ icon, label, onPress, disabled }) {
   );
 }
 
+/** The live voice waveform: newest sound on the right, older sound scrolls to the left. Quiet moments are small dots. */
+const BAR_W = 3;
+const BAR_GAP = 4;
+const BAR_MAX = 30;
+function Waveform({ metering, tick }) {
+  const [width, setWidth] = useState(0);
+  const [levels, setLevels] = useState([]);
+  const count = Math.max(8, Math.floor(width / (BAR_W + BAR_GAP)));
+  useEffect(() => {
+    // -55 dB (quiet room) to 0 dB (loud) becomes 0..1. Where the device reports no loudness, a gentle idle motion is shown.
+    const level = typeof metering === 'number'
+      ? Math.pow(Math.min(1, Math.max(0, (metering + 55) / 55)), 1.6)
+      : 0.12 + Math.random() * 0.4;
+    setLevels((prev) => [...prev, level].slice(-count));
+  }, [tick]);
+  const padded = [...Array(Math.max(0, count - levels.length)).fill(0), ...levels.slice(-count)];
+  return (
+    <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)} style={{ flex: 1, height: BAR_MAX, flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', overflow: 'hidden' }} accessibilityLabel="Recording" accessibilityRole="progressbar">
+      {padded.map((l, i) => {
+        const dot = l < 0.07;
+        return <View key={i} style={{ width: BAR_W, height: dot ? BAR_W : BAR_W + l * (BAR_MAX - BAR_W), borderRadius: BAR_W, marginLeft: i === 0 ? 0 : BAR_GAP, backgroundColor: c.text, opacity: dot ? 0.45 : 1 }} />;
+      })}
+    </View>
+  );
+}
+
+/** What the box shows while you talk: X (throw it away), the waveform, and a check (turn it into text). */
+function VoiceBar({ speech, transcribing }) {
+  const round = { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' };
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 10, paddingVertical: 10 }}>
+      <Pressable onPress={speech.cancel} disabled={transcribing} accessibilityRole="button" accessibilityLabel="Cancel recording" hitSlop={6} style={({ pressed }) => [round, { backgroundColor: c.elevated2, opacity: transcribing ? 0.35 : pressed ? 0.7 : 1 }]}>
+        <Icon name="x" size={18} color={c.text} />
+      </Pressable>
+      {transcribing ? (
+        <View style={{ flex: 1, height: BAR_MAX, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+          <Icon name="loader" size={16} color={c.muted} />
+          <T v="caption" muted>Turning your speech into text…</T>
+        </View>
+      ) : <Waveform metering={speech.metering} tick={speech.tick} />}
+      <Pressable onPress={speech.finish} disabled={transcribing} accessibilityRole="button" accessibilityLabel="Finish recording and turn it into text" hitSlop={6} style={({ pressed }) => [round, { backgroundColor: c.btn, opacity: transcribing ? 0.35 : pressed ? 0.8 : 1 }]}>
+        <Icon name="check" size={18} color={c.btnText} />
+      </Pressable>
+    </View>
+  );
+}
+
+/** The microphone: tap to start talking, tap again (red square) to finish and turn the speech into text. */
+function MicBtn({ state, onPress, disabled }) {
+  const listening = state === 'recording';
+  const busy = state === 'transcribing';
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled || busy}
+      hitSlop={4}
+      accessibilityRole="button"
+      accessibilityLabel={listening ? 'Finish recording' : busy ? 'Turning speech into text' : 'Voice typing'}
+      style={({ pressed, hovered }) => [{ width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center', opacity: disabled ? 0.35 : 1, backgroundColor: listening ? c.red : 'transparent' }, !listening && (pressed || hovered) && { backgroundColor: c.elevated2 }]}
+    >
+      <Icon name={listening ? 'square' : busy ? 'loader' : 'mic'} size={listening ? 14 : 18} color={listening ? '#FFFFFF' : c.muted} />
+    </Pressable>
+  );
+}
+
 /**
  * The mentor's message box.
  * Layers: attachments (top), text, toolbar (bottom, never moves), and the caption the screen puts underneath.
  * The box grows upward because it is anchored to the bottom of the screen.
  *
  * Props: value, onChange, onSend, onStop, answering, files, onRemove(id), onPickPhoto, onTakePhoto, onPickFile,
- * onDropFiles(File[]) (web), onGrow, note, maxFiles, placeholder
+ * onDropFiles(File[]) (web), onGrow, note, maxFiles, placeholder, voice (microphone button, on by default)
  */
-export default function Composer({ value, onChange, onSend, onStop, answering, files, onRemove, onPickPhoto, onTakePhoto, onPickFile, onDropFiles, onGrow, note, maxFiles = 5, placeholder }) {
+export default function Composer({ value, onChange, onSend, onStop, answering, files, onRemove, onPickPhoto, onTakePhoto, onPickFile, onDropFiles, onOpenFile, onGrow, note, maxFiles = 5, placeholder, voice = true }) {
   const [focused, setFocused] = useState(false);
+  const [voiceNote, setVoiceNote] = useState('');   // a short message about voice typing (permission, nothing heard...)
+  const voiceNoteTimer = useRef(null);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const speech = useVoiceInput({
+    // The words are added to whatever is already typed.
+    onText: (t) => { const cur = valueRef.current.trim(); onChange(cur ? `${cur} ${t}` : t); },
+    onError: (m) => { setVoiceNote(m); clearTimeout(voiceNoteTimer.current); voiceNoteTimer.current = setTimeout(() => setVoiceNote(''), 5000); },
+  });
+  const listening = speech.state === 'recording';
+  const transcribing = speech.state === 'transcribing';
+  const voiceMode = listening || transcribing;   // the box shows only the waveform, X and check
+  useEffect(() => () => clearTimeout(voiceNoteTimer.current), []);
   const [drag, setDrag] = useState(false);
   const [h, setH] = useState(MIN_H);
   const dragCount = useRef(0);
@@ -93,7 +184,7 @@ export default function Composer({ value, onChange, onSend, onStop, answering, f
 
   const hasText = value.trim().length > 0;
   const uploading = files.some((f) => f.status === 'uploading');
-  const canSend = !answering && !uploading && (hasText || files.length > 0);
+  const canSend = !answering && !uploading && !listening && !transcribing && (hasText || files.some((f) => f.status !== 'error'));
   const awake = canSend || answering;
 
   useEffect(() => { timing(ringV, drag ? 2 : focused ? 1 : 0).start(); }, [focused, drag]);
@@ -112,8 +203,8 @@ export default function Composer({ value, onChange, onSend, onStop, answering, f
   useEffect(() => { if (!value) setH(MIN_H); }, [value]);
 
   // Colours are read here so they follow the light/dark theme.
-  const ring = ringV.interpolate({ inputRange: [0, 1, 2], outputRange: [`${c.lavender}00`, `${c.lavender}38`, `${c.lavender}88`] });
-  const edge = ringV.interpolate({ inputRange: [0, 1, 2], outputRange: [c.border, c.borderStrong, c.lavender] });
+  const ring = ringV.interpolate({ inputRange: [0, 1, 2], outputRange: [`${c.text}00`, `${c.text}38`, `${c.text}88`] });
+  const edge = ringV.interpolate({ inputRange: [0, 1, 2], outputRange: [c.border, c.borderStrong, c.text] });
   const btnBg = readyV.interpolate({ inputRange: [0, 1], outputRange: [c.elevated2, c.btn] });
   const btnEdge = readyV.interpolate({ inputRange: [0, 1], outputRange: [c.border, c.btn] });
   const btnScale = Animated.multiply(readyV.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1], ...clamp01 }), popV);
@@ -149,12 +240,14 @@ export default function Composer({ value, onChange, onSend, onStop, answering, f
   const box = (
     <Animated.View style={{ borderRadius: 24, borderWidth: 3, borderColor: ring }}>
       <Animated.View style={{ borderRadius: 21, borderWidth: 1, borderColor: edge, backgroundColor: c.elevated, overflow: 'hidden' }}>
+        {voiceMode ? <VoiceBar speech={speech} transcribing={transcribing} /> : (<>
         {/* Layer 1: attachments, shown inside the box */}
         {files.length ? (
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 8, paddingHorizontal: 12, paddingTop: 12 }} keyboardShouldPersistTaps="handled">
-            {files.map((f) => <FileChip key={f.id} f={f} onRemove={() => onRemove(f.id)} />)}
+            {files.map((f) => <FileChip key={f.id} f={f} onRemove={() => onRemove(f.id)} onPress={f.kind === 'image' && onOpenFile ? () => onOpenFile(f) : undefined} />)}
           </ScrollView>
         ) : null}
+        {files.length ? <T v="caption" style={{ color: c.faint, paddingHorizontal: 14, paddingTop: 8 }}>Up to {maxFiles} files · {MAX_FILE_MB} MB each</T> : null}
 
         {/* Layer 2: the text. It grows upward, the toolbar below stays put. */}
         <View style={{ paddingHorizontal: 16, paddingTop: files.length ? 10 : 14, paddingBottom: 4 }}>
@@ -173,7 +266,7 @@ export default function Composer({ value, onChange, onSend, onStop, answering, f
             blurOnSubmit={false}
             placeholder={placeholder || (files.length ? 'Add a note about your attachment' : 'Ask about a trade, a pattern or the market')}
             placeholderTextColor={c.faint}
-            selectionColor={c.lavender}
+            selectionColor={c.text}
             accessibilityLabel="Message the mentor"
             style={[{ height: h, padding: 0, color: c.text, fontSize: 15, lineHeight: 22, textAlignVertical: 'top' }, WEB ? { outlineStyle: 'none', outlineWidth: 0 } : null]}
           />
@@ -185,13 +278,14 @@ export default function Composer({ value, onChange, onSend, onStop, answering, f
           <ToolBtn icon="image" label="Attach a photo" onPress={onPickPhoto} disabled={full} />
           {!WEB && onTakePhoto ? <ToolBtn icon="camera" label="Take a photo" onPress={onTakePhoto} disabled={full} /> : null}
           <View style={{ flex: 1 }} />
-          {note ? <T v="caption" muted numberOfLines={1} style={{ marginRight: 8, flexShrink: 1 }}>{note}</T> : null}
+          {voiceNote || note ? <T v="caption" muted numberOfLines={1} style={{ marginRight: 8, flexShrink: 1 }}>{voiceNote || note}</T> : null}
+          {voice ? <MicBtn state={speech.state} onPress={speech.toggle} disabled={answering} /> : null}
 
           <View style={{ width: 40, height: 40 }}>
             {answering ? (
               <Animated.View
                 pointerEvents="none"
-                style={{ position: 'absolute', left: 0, top: 0, width: 40, height: 40, borderRadius: 20, borderWidth: 1.5, borderColor: c.lavender, opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.6, 0] }), transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.25] }) }] }}
+                style={{ position: 'absolute', left: 0, top: 0, width: 40, height: 40, borderRadius: 20, borderWidth: 1.5, borderColor: c.text, opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.6, 0] }), transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.25] }) }] }}
               />
             ) : null}
             <Pressable
@@ -213,12 +307,14 @@ export default function Composer({ value, onChange, onSend, onStop, answering, f
           </View>
         </View>
 
+        </>)}
+
         {/* Dragging a file over the box */}
         <Animated.View
           pointerEvents="none"
-          style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, opacity: dropV, backgroundColor: `${c.elevated}F2`, alignItems: 'center', justifyContent: 'center', gap: 4, borderRadius: 20, borderWidth: 1.5, borderStyle: 'dashed', borderColor: c.lavender }}
+          style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, opacity: dropV, backgroundColor: `${c.elevated}F2`, alignItems: 'center', justifyContent: 'center', gap: 4, borderRadius: 20, borderWidth: 1.5, borderStyle: 'dashed', borderColor: c.text }}
         >
-          <Icon name="upload" size={20} color={c.lavender} />
+          <Icon name="upload" size={20} color={c.text} />
           <T v="h3">Drop to attach</T>
           <T v="caption" muted>Photos, PDFs and text files</T>
         </Animated.View>

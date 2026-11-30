@@ -4,7 +4,7 @@ import { WebView } from 'react-native-webview';
 import { colors as c } from '../../../theme/tokens';
 import { MAP_STYLE_URL, HOME, MIN_Z, MAX_Z, MAX_PITCH } from './mapStyle';
 
-const GLYPH = { geo: '◎', economic: '$', cb: '%', energy: 'ϟ', supply: '⚓', commodities: '◍', industry: '⌘', corporate: '↗', disaster: '≋' };
+const GLYPH = { economic: '$', cb: '%', jobs: '☺', inflation: '↑', speech: '❝', energy: 'ϟ' };
 
 const slim = (events) => events.map((e) => ({ id: e.id, cat: e.cat, title: e.title, severity: e.severity, recent: !!e.recent, lat: e.lat, lng: e.lng }));
 

@@ -2,8 +2,8 @@
 // mentor chats, broker accounts and notifications. Also the journal maths (positions, account
 // summary, analytics) because those are computed from the same records.
 import { requireUser, newId, newToken, hashToken, hashPassword, checkPassword, normEmail, validEmail } from './auth.js';
-import { COLLECTIONS, MAX_DOCS_PER_COLLECTION, DEFAULT_SETTINGS, DEFAULT_PROFILE, DEFAULT_WATCHLIST, seedUser, TRADE_CONTEXT } from './defaults.js';
-import { positionsOf, accountSummary, analyticsOf, closeTrade, strategyStats, isOpen } from '../../journal/src/maths.js';
+import { COLLECTIONS, MAX_DOCS_PER_COLLECTION, DEFAULT_SETTINGS, DEFAULT_PROFILE, DEFAULT_WATCHLIST, seedUser } from './defaults.js';
+import { positionsOf, accountSummary, analyticsOf, closeTrade, strategyStats, isOpen, setPriceLookup } from '../../journal/src/maths.js';
 import { expiryFor } from '../../alerts/src/engine.js';
 import { getAsset } from '../../../db/seeds/assets.js';
 
@@ -18,9 +18,10 @@ const scrub = (coll, doc) => {
   return rest;
 };
 
-export function usersRoutes(app, { db, bus, alertEngine, config }) {
+export function usersRoutes(app, { db, bus, alertEngine, config, calendarSource }) {
   const auth = requireUser(db);
   const priceOf = (sym) => bus.get(sym)?.price;
+  setPriceLookup(priceOf);   // lets cross pairs (EUR/JPY...) be valued in USD
   const userView = (u) => ({ id: u.id, email: u.email, kind: u.kind });
   const settingsOf = (uid) => ({ ...DEFAULT_SETTINGS, ...(db.kv.get(uid, 'settings') || {}) });
 
@@ -114,7 +115,32 @@ export function usersRoutes(app, { db, bus, alertEngine, config }) {
     return analyticsOf(db.docs.list(req.user.id, 'trades'), settingsOf(req.user.id), { days });
   });
 
-  app.get('/v1/trades/:id/context', { preHandler: auth }, async (req) => ({ items: TRADE_CONTEXT[req.params.id] || TRADE_CONTEXT.default }));
+  // What happened around a trade: its entry and exit, and any scheduled economic release that
+  // touched the traded market from an hour before entry to 30 minutes after exit (real calendar data).
+  app.get('/v1/trades/:id/context', { preHandler: auth }, async (req, reply) => {
+    const t = db.docs.get(req.user.id, 'trades', req.params.id);
+    if (!t) return reply.code(404).send({ error: 'not_found' });
+    const opened = Number(t.openedAt) || Number(t.createdAt) || null;
+    const closed = isOpen(t) ? null : Number(t.closedAt) || null;
+    const items = [];
+    if (opened) items.push({ ts: opened, kind: 'Entry', text: `${t.dir || ''} ${t.asset} at ${t.entry ?? '—'}${t.setup ? `, ${t.setup}` : ''}.`.trim() });
+    if (calendarSource && opened) {
+      try {
+        const { events } = await calendarSource.events();
+        const from = opened - 3600_000; const to = (closed || Date.now()) + 1800_000;
+        const ccys = String(t.asset || '').toUpperCase().split('/');
+        for (const e of events) {
+          if (e.ts < from || e.ts > to || e.impact === 'Holiday') continue;
+          if (!(e.affects || []).includes(t.asset) && !ccys.includes(e.ccy)) continue;
+          if (e.impact === 'Low') continue;
+          items.push({ ts: e.ts, kind: 'Economic', impact: e.impact, text: `${e.label} (${e.ccy}, ${e.impact.toLowerCase()} impact)${e.note ? `: ${e.note}` : ''}.` });
+        }
+      } catch { /* calendar down: the timeline just has entry and exit */ }
+    }
+    if (closed) items.push({ ts: closed, kind: 'Exit', text: `Closed at ${t.exit ?? '—'}${Number.isFinite(t.r) ? ` for ${t.r > 0 ? '+' : ''}${t.r}R` : ''}.` });
+    items.sort((a, b) => a.ts - b.ts);
+    return { items };
+  });
 
   // Close open positions at the live price. mode: all | win | loss | a single trade id.
   app.post('/v1/positions/close', { preHandler: auth }, async (req, reply) => {

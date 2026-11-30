@@ -11,12 +11,6 @@ import { useStore } from '../../../app/store';
 
 const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const EVENT_DAYS = { 3: 'US NFP', 10: 'US CPI', 16: 'FOMC', 17: 'FOMC', 24: 'SA CPI' };
-
-function rng(seed) {
-  let s = seed % 2147483647; if (s <= 0) s += 2147483646;
-  return () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
-}
 
 const MON3 = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 /** When a closed trade happened: its timestamp from the server, or the "01 Oct 09:42" label offline. */
@@ -60,46 +54,13 @@ function buildMonth(year, month, t0, trades, eventDays) {
   return out;
 }
 
-/** Old simulated month, kept for reference only. */
-// eslint-disable-next-line no-unused-vars
-function buildSampleMonth(year, month, t0) {
-  const r = rng(year * 100 + month + 7);
-  const count = new Date(year, month + 1, 0).getDate();
-  const out = [];
-  for (let d = 1; d <= count; d++) {
-    const date = new Date(year, month, d);
-    const dow = date.getDay();
-    const event = EVENT_DAYS[d] || null;
-    const isToday = date.getTime() === t0.getTime();
-    if (dow === 0 || dow === 6) { out.push({ d, dow, weekend: true, isToday }); continue; }
-    if (date > t0) { out.push({ d, dow, trades: 0, pnl: 0, future: true, event, isToday }); continue; }
-    const trades = Math.floor(r() * 3);
-    const pnl = trades ? Math.round((r() - 0.38) * 900) : 0;
-    out.push({
-      d, dow, trades, pnl, event, isToday,
-      winRate: !trades ? null : trades === 1 ? (pnl > 0 ? 100 : 0) : pnl > 0 ? (r() < 0.5 ? 100 : 50) : (r() < 0.5 ? 0 : 50),
-      adherence: trades ? 50 + Math.round(r() * 50) : null,
-    });
-  }
-  return out;
-}
-
-const EVENT_INFO = {
-  e0: { about: 'Monthly US retail sales track consumer spending, the largest part of the US economy. A beat tends to lift the dollar.', affects: ['USD pairs', 'US500'] },
-  e1: { about: 'The monthly US consumer price index measures how fast prices for goods and services are rising. It is the main input for rate-cut expectations.', affects: ['EUR/USD', 'XAU/USD', 'US500', 'USD/JPY'] },
-  e2: { about: 'The Fed Chair speaks on the economy and interest rates. Tone matters more than the numbers, and spreads can widen with little warning.', affects: ['USD pairs', 'XAU/USD'] },
-  e3: { about: 'The European Central Bank announces its interest rate decision and holds a press conference. Markets price a hold, so tone is the swing factor.', affects: ['EUR/USD', 'GER40'] },
-  e4: { about: 'The final estimate of UK economic growth for the second quarter. Revisions can move the pound.', affects: ['GBP/USD'] },
-  e5: { about: 'JPMorgan reports earnings before the market opens. Bank results shape the credit outlook for US indices.', affects: ['US500', 'Financials'] },
-  e6: { about: 'OPEC+ ministers meet to decide oil output. Cuts or increases move crude and oil-linked currencies.', affects: ['WTI', 'USD/CAD'] },
-};
 const toMin = (t) => { const m = /^(\d{1,2}):(\d{2})$/.exec(t); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
 const hm = (mins) => `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
 
 /** One economic event. Compact by default; tap to see what it is about. */
 function EventItem({ e }) {
   const [open, setOpen] = useState(false);
-  const info = EVENT_INFO[e.id] || { about: e.about || 'Scheduled market event.', affects: e.affects || [e.tag] };
+  const info = { about: e.about || 'Scheduled market event.', affects: e.affects || [e.tag] };
   const meta = metaOf(e);
   const mins = toMin(e.time);
   const win = e.impact === 'High' && mins != null ? [mins - 60, mins + 60] : null;
@@ -137,7 +98,7 @@ export default function CalendarScreen() {
   const nav = useNavigation();
   const { wide } = useLayout();
   const { settings, setSetting, trades } = useStore();
-  const { events: allEvents, source } = useEconomicCalendar();
+  const { events: allEvents, source, refresh: refreshCalendar } = useEconomicCalendar();
   const t0 = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; }, []);
   const [cur, setCur] = useState({ y: t0.getFullYear(), m: t0.getMonth() });
   const [sel, setSel] = useState(t0.getDate());
@@ -256,9 +217,11 @@ export default function CalendarScreen() {
           <Button small variant="secondary" icon="filter" label={activeFilters ? `Filter · ${activeFilters}` : 'Filter'} onPress={() => setFilterOpen(true)} />
         </Row>
       </Row>
-      <T v="caption" muted style={{ marginBottom: 10 }}>{filter.view} · showing {shown.length} of {allEvents.length} events{source === 'live' ? ' · times in your time zone' : ' · sample events'}</T>
+      <T v="caption" muted style={{ marginBottom: 10 }}>{filter.view} · showing {shown.length} of {allEvents.length} events{source === 'live' ? ' · times in your time zone' : ''}</T>
 
-      {shown.length === 0 ? (
+      {allEvents.length === 0 ? (
+        <Empty icon="wifi-off" title="Calendar not available" body="This week's economic calendar couldn't be loaded. Check your connection and try again." action="Try again" onAction={refreshCalendar} />
+      ) : shown.length === 0 ? (
         <Empty icon="calendar" title="No events match this filter" body="Try a different view, or include more impact levels, event types or currencies." action="Reset filter" onAction={() => setSetting('calFilter', DEFAULT_FILTER)} />
       ) : shown.map((e) => <EventItem key={e.id} e={e} />)}
 

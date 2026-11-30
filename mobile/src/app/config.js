@@ -15,6 +15,13 @@ export const API_BASE_URL = (process.env.EXPO_PUBLIC_API_BASE_URL || `http://${d
 export const WS_URL = process.env.EXPO_PUBLIC_WS_URL || `${API_BASE_URL.replace(/^http/, 'ws')}/ws`;
 
 export const featureFlags = {
-  // Set EXPO_PUBLIC_USE_BACKEND=false to run purely on the bundled mock data.
-  useBackend: process.env.EXPO_PUBLIC_USE_BACKEND !== 'false',
+  // Always on in release builds. In development, EXPO_PUBLIC_USE_BACKEND=false runs the screens with no server
+  // (empty data, any login works); that switch is ignored in production so a release can't ship offline-only.
+  useBackend: !(typeof __DEV__ !== 'undefined' && __DEV__ && process.env.EXPO_PUBLIC_USE_BACKEND === 'false'),
 };
+
+// A release build pointing at a development address can't reach anything; say so in the logs.
+if (typeof __DEV__ !== 'undefined' && !__DEV__ && /localhost|127\.0\.0\.1|10\.0\.2\.2/.test(API_BASE_URL)) {
+  // eslint-disable-next-line no-console
+  console.warn('EXPO_PUBLIC_API_BASE_URL is not set for this release build; set it to the backend\'s HTTPS address.');
+}

@@ -6,14 +6,39 @@ const DAY = 86400_000;
 const round = (v, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 const sizeOf = (t) => { const n = parseFloat(String(t.size ?? '').replace(',', '.')); return Number.isFinite(n) && n > 0 ? n : 0; };
 
-/** Dollars per 1.0 of price move per 1 unit of size. Same rule as mobile/src/features/trading/risk.js. */
+// Rough USD value of one unit of each currency. ONLY used when no live price is available to
+// convert a cross pair's profit into dollars; live prices always win.
+const USD_PER_UNIT_FALLBACK = {
+  EUR: 1.08, GBP: 1.27, AUD: 0.66, NZD: 0.6, CAD: 0.73, CHF: 1.13, JPY: 0.0067, ZAR: 0.055, MXN: 0.055, TRY: 0.029,
+  SEK: 0.095, NOK: 0.093, DKK: 0.145, PLN: 0.25, CZK: 0.043, HUF: 0.0027, SGD: 0.74, HKD: 0.128, CNH: 0.138, INR: 0.012,
+  BRL: 0.18, THB: 0.028, ILS: 0.27,
+};
+const CONTRACT = { 'XAU/USD': 100, 'XAG/USD': 5000, 'XPT/USD': 50, 'XPD/USD': 100, 'XCU/USD': 25000, WTI: 1000 };
+
+/**
+ * Dollars gained or lost per 1.0 of price movement, per 1 unit of size (1 lot = 100,000 of the base
+ * currency for forex). The profit of a forex pair is in its quote currency, so it is converted to USD
+ * with a live rate: USD/QUOTE or QUOTE/USD from pxOf(sym), then the fallback table.
+ */
+function valuePerUnit(sym, cat, price, pxOf) {
+  const s = String(sym || '');
+  if (CONTRACT[s]) return CONTRACT[s];
+  if (cat !== 'Forex') return 1;
+  const [base, quote] = s.split('/');
+  if (quote === 'USD') return 100000;
+  if (base === 'USD') return 100000 / (Number(price) || 1);
+  const direct = pxOf && pxOf(`USD/${quote}`);
+  if (Number.isFinite(direct) && direct > 0) return 100000 / direct;
+  const inverse = pxOf && pxOf(`${quote}/USD`);
+  if (Number.isFinite(inverse) && inverse > 0) return 100000 * inverse;
+  return 100000 * (USD_PER_UNIT_FALLBACK[quote] || 1);
+}
+
+// Latest prices, set by the gateway so cross pairs can be converted to USD. Same rule as mobile/src/features/trading/risk.js.
+let livePrice = () => undefined;
+export const setPriceLookup = (fn) => { livePrice = typeof fn === 'function' ? fn : () => undefined; };
 export function vpu(sym, price) {
-  const a = getAsset(sym);
-  const cat = a?.cat;
-  if (cat === 'Forex') return sym.startsWith('USD/') ? 100000 / (price || 1) : 100000;
-  if (sym === 'XAU/USD') return 100;
-  if (sym === 'WTI') return 1000;
-  return 1;
+  return valuePerUnit(sym, getAsset(sym)?.cat, price, livePrice);
 }
 
 export const isOpen = (t) => t.status === 'open' || (!t.status && String(t.date || '').includes('open'));
@@ -128,7 +153,7 @@ export function analyticsOf(trades, settings, { days = 30, now = Date.now() } = 
       avgWin: dollars(wins.length ? wins.reduce((a, t) => a + t.pnl, 0) / wins.length : 0),
       avgLoss: dollars(losses.length ? losses.reduce((a, t) => a + t.pnl, 0) / losses.length : 0),
       maxDD: `${maxDrawdownPct(equitySeries(closed, start, 365, now).equity).toFixed(1).replace('-', '−')}%`,
-      riskConsistency: `${withRisk.length ? Math.round((withRisk.filter((t) => Number(t.risk) <= maxRisk + 1e-9).length / withRisk.length) * 100) : 100}%`,
+      riskConsistency: `${withRisk.length ? Math.round((withRisk.filter((t) => Number(t.risk) <= (Number.isFinite(Number(t.riskLimit)) ? Number(t.riskLimit) : maxRisk) + 1e-9).length / withRisk.length) * 100) : 100}%`,
       adherence: `${closed.length ? Math.round((on.length / closed.length) * 100) : 0}%`,
     },
     equity, equityDates: dates,

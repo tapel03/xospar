@@ -1,6 +1,6 @@
 // All user-facing error text lives here. Edit the wording in this file only.
 // friendlyError(err, context) turns any error into a short, plain message.
-// context: 'login' | 'signup' | 'forgot' | 'otp' | 'resend' | 'reset' | 'save' | 'ai' | 'export' | 'upload' | 'permission' | undefined
+// context: 'login' | 'signup' | 'forgot' | 'otp' | 'resend' | 'reset' | 'save' | 'ai' | 'voice' | 'export' | 'upload' | 'permission' | undefined
 
 export const ERRORS = {
   network: 'No internet connection. Check your connection and try again.',
@@ -40,7 +40,23 @@ export const ERRORS = {
     410: 'Your reset link has expired. Start again from Forgot password.',
   },
   save: { default: 'Your last change could not be saved. We will keep trying when you are back online.' },
-  ai: { default: 'The mentor could not answer right now. Please try again.' },
+  ai: {
+    default: 'The mentor could not answer right now. Please try again.',
+    413: 'An attachment is too big. Each file must be 3 MB or smaller, and all of them together 15 MB or less.',
+    415: 'One of the files is not supported. Use photos, PDF, Word (.docx), text or CSV files.',
+    422: 'One of the files could not be read. It may be damaged.',
+    429: "You've used all of today's AI messages. They reset tomorrow.",
+    502: 'The AI is busy or out of credit right now. Please try again in a few minutes.',
+    503: 'The AI mentor is not set up on the server yet.',
+  },
+  voice: {
+    default: 'Voice typing could not finish. Please try again.',
+    413: 'That recording is too long. Keep it under 3 minutes.',
+    415: 'The server could not read that recording. Please try again.',
+    424: 'Voice typing is not set up on the server yet.',
+    429: "You've used all of today's voice typing. It resets tomorrow.",
+    502: 'The voice service is busy right now. Please try again in a few minutes.',
+  },
   export: { default: 'The export could not be completed. Please try again.' },
   upload: { default: 'That file could not be added. Try a different file.' },
   permission: { default: 'Edgeline does not have permission. Turn it on in your phone settings and try again.' },
@@ -61,11 +77,11 @@ export function friendlyError(err, context) {
 
   if (code === 'network_error') return ERRORS.network;
   if (code === 'timeout') return ERRORS.timeout;
-  if (status === 429) return ERRORS.tooMany;
 
   const group = context && ERRORS[context];
+  if (group && typeof group === 'object' && status && group[status]) return group[status];
+  if (status === 429) return ERRORS.tooMany;
   if (group && typeof group === 'object') {
-    if (status && group[status]) return group[status];
     if (status && status >= 500) return ERRORS.server;
     if (group.default) return group.default;
   }

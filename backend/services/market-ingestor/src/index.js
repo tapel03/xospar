@@ -80,5 +80,7 @@ export function startIngestor({ config, providers, bus, logger }) {
     }
   } else failover.disabled('binance', 'disabled');
 
-  return { health: () => failover.health(), stop: () => stops.forEach((s) => s()) };
+  // The health report also says how many Twelve Data credits are used, so a "no prices" problem is visible.
+  const health = () => { const h = failover.health(); if (td.enabled) h.twelvedata = { ...h.twelvedata, usage: td.usage() }; return h; };
+  return { health, stop: () => stops.forEach((s) => s()) };
 }

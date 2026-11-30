@@ -88,8 +88,10 @@ test('device account is seeded and journal records persist', async () => {
 
   // patch and delete
   assert.equal((await call('PATCH', '/v1/trades/T-9001', { token: t, body: { review: 'reviewed' } })).body.review, 'reviewed');
+  const ctx = (await call('GET', '/v1/trades/T-9001/context', { token: t })).body.items;
+  assert.deepEqual([ctx[0].kind, ctx[ctx.length - 1].kind], ['Entry', 'Exit']);
   assert.equal((await call('DELETE', '/v1/trades/T-9001', { token: t })).status, 204);
-  assert.equal((await call('GET', '/v1/trades/T-9001/context', { token: t })).body.items.length, 3);
+  assert.equal((await call('GET', '/v1/trades/T-9001/context', { token: t })).status, 404);
 
   // broker passwords never stored
   const acc = (await call('POST', '/v1/accounts', { token: t, body: { platform: 'MT5', login: '1', server: 'x', password: 'secret' } })).body;

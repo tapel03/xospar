@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Pressable, Text } from 'react-native';
-import Svg, { Line, Rect, Polyline, Polygon, G, ClipPath, Text as SvgText, Defs, LinearGradient, Stop } from 'react-native-svg';
+import Svg, { Line, Rect, Polyline, Polygon, Circle, Ellipse, G, ClipPath, Text as SvgText, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { colors as c, mono } from '../../theme/tokens';
+import { Icon } from '../ui';
 
 const AX = 52; // right-hand price axis width
 const GAP = 0; // no space between the chart border and the price column: they share one edge
@@ -11,12 +12,28 @@ const TF_MIN = { '1m': 1, '5m': 5, '15m': 15, '1H': 60, '4H': 240, '1D': 1440, '
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MIN_VIS = 8; // most zoomed in: 8 candles on screen
 const MAX_VIS = 300; // most zoomed out
-const HOLD_MS = 250; // press and hold time before a stop loss / take profit / alert line can be dragged
+const HOLD_MS = 120; // short hold on a line before it can be dragged (touching a line's grip pill drags at once)
 const GRAB = 24; // how close (px) a touch must be to a line to grab it
+const GRIP_W = 84; // width (px) of the SL / TP / ALERT pill area at the right end of the plot
+const SNAP_PX = 10; // the magnet only pulls when a candle value is within this many pixels
+const HANDLE_GRAB = 26; // how close (px) a touch must be to a drawing's handle to grab it
+const HANDLE = 16; // size of the rounded-square handle
 const ASK_COLOR = '#F5B54A';
 const pad2 = (n) => String(n).padStart(2, '0');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 let gradCount = 0;
+
+// Drawing tools.
+// Tap tools: press, slide to place, lift to finish (a live preview follows the finger).
+// Position tools are tap tools too: one tap places a ready-made box you then reshape with its handles.
+// Drag tools take a start and an end. Path takes any number of taps and ends with "Tap to finish up". Brush follows the finger.
+const POSITION_TOOLS = ['long', 'short', 'rr'];
+const TAP_TOOLS = ['hline', 'hray', 'vline', 'text', 'avwap', ...POSITION_TOOLS];
+const DRAG_TOOLS = ['trend', 'ray', 'ext', 'parallel', 'regression', 'ellipse', 'arrow', 'rect', 'triangle', 'fibr', 'fibe', 'fibc', 'pitch', 'pmeasure', 'tmeasure', 'vprofile', 'elliott'];
+const FIB_R = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
+const FIB_E = [0, 0.618, 1, 1.272, 1.618, 2, 2.618];
+const FIB_C = [0, 0.382, 0.618, 1, 1.618];
+const WAVES = [[0, 0], [0.18, 0.5], [0.32, 0.3], [0.68, 1], [0.8, 0.72], [1, 1.12]];
 
 /**
  * Chart display settings. The screen stores the user's choices and passes them in as `prefs`.
@@ -35,6 +52,38 @@ function countdown(ms) {
   if (d > 0) return `${d}d ${pad2(h)}h`;
   if (h > 0) return `${pad2(h)}:${pad2(m)}:${pad2(x)}`;
   return `${pad2(m)}:${pad2(x)}`;
+}
+
+/** A span of minutes as text: 45m, 3h 20m, 2d. */
+function durText(mins) {
+  const m = Math.round(mins);
+  if (m >= 1440) return `${(m / 1440).toFixed(1).replace('.0', '')}d`;
+  if (m >= 60) return `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ''}`;
+  return `${m}m`;
+}
+
+/** Distance from a point to a line segment. */
+function segDist(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1; const dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 ? clamp(((px - x1) * dx + (py - y1) * dy) / len2, 0, 1) : 0;
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+/** A round step (1, 2, 5 times a power of ten) so that about `count` labels fit in `range`. */
+function niceStep(range, count) {
+  const raw = range / Math.max(1, count);
+  if (!(raw > 0) || !isFinite(raw)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const f = raw / p;
+  const m = f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10;
+  return m * p;
+}
+
+/** Points of a new drawing from the start and end of a drag. A triangle gets three points. */
+function buildPts(kind, p0, p1) {
+  if (kind === 'triangle') return [{ i: p0.i, p: p1.p }, { i: p1.i, p: p1.p }, { i: (p0.i + p1.i) / 2, p: p0.p }];
+  return [p0, p1];
 }
 
 /** Current price on the right axis with the candle-close countdown under it. Ticks every second on its own, so the chart does not redraw. */
@@ -65,9 +114,22 @@ function PriceTag({ top, color, price, tfMin, count }) {
  *   pinch           zoom the time axis (candles get wider or narrower)
  *   drag price axis stretch or squeeze the price scale
  *   drag time axis  zoom the time axis
- *   hold + drag     on a position's stop loss or take profit line, or on the alert line: move that line
- * Drawing tools handled here: 'rect' (drag a zone), 'hline' (tap to place a level), 'crosshair' (press and drag).
+ *   touch a line's SL / TP / ALERT pill, then drag: move that line at once
+ *   hold + drag     on the line itself: move that line
+ *   tap a drawing   select it. A selected drawing shows rounded-square handles (corners and edge middles).
+ *   drag a handle   reshape the selected drawing
+ *   drag the shape  move the selected drawing
+ * Drawing tools handled here (any tool other than the cursor):
+ *   'crosshair' (press and drag), tap tools (horizontal line, horizontal ray, vertical line, text, anchored VWAP,
+ *   buy / sell position, risk / reward), drag tools (trend line, ray, extended line, channels, regression, ellipse,
+ *   arrow, rectangle, triangle, Fibonacci, pitchfork, measurements, volume profile, Elliott waves),
+ *   the path tool (tap points, then "Tap to finish up") and the brush.
  *
+ * shapes: [{ id, kind, pts: [{ i, p }], off?, text?, note?, stop?, color?, fillColor?, fillOn?, fillOpacity?, width?, dash?, targetColor?, stopColor? }]
+ * onShape({ kind, pts, off?, stop? }) is called when a new shape has been drawn.
+ * selectedShape: id of the selected shape. onSelectShape(id|null) is called when the user taps a shape or empty space.
+ * onShapeEdit(id, { pts?, off?, stop? }) is called once when the user finishes moving or reshaping a shape.
+ * editable: false stops selecting and editing (locked drawings).
  * position: { dir: 'Long'|'Short', entry, stop, target, slText, tpText } drawn at the newest candle.
  * onPosition({ stop }) or onPosition({ target }) is called while a line is being dragged.
  * alertLine: { price } a draggable alert level. onAlertLine({ price }) is called while it is being dragged.
@@ -75,16 +137,33 @@ function PriceTag({ top, color, price, tfMin, count }) {
  * ask: ask price for the optional ask line.
  * openPositions: [{ id, dir, entry, size }] open positions on this market, drawn as entry lines.
  */
-export default function CandleChart({
+/** No candles yet (loading, market not covered, offline): a quiet placeholder instead of an empty plot. */
+export default function CandleChart(props) {
+  const list = Array.isArray(props.candles) ? props.candles.filter((k) => k && Number.isFinite(k.c) && Number.isFinite(k.h) && Number.isFinite(k.l)) : [];
+  if (!list.length) {
+    return (
+      <View style={{ height: props.height || 300, alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+        <Icon name="bar-chart-2" size={22} color={c.muted} />
+        <Text style={{ color: c.muted, fontSize: 13 }}>{props.emptyText || 'No chart data for this market yet'}</Text>
+      </View>
+    );
+  }
+  return <CandleChartPlot {...props} candles={list} />;
+}
+
+function CandleChartPlot({
   candles = [], height = 300, topInset = 0, decimals = 2, type = 'candles', tf = '1H',
-  zones = [], lines = [], markers = [], tool = 'cursor', hideDrawings = false, magnet = true,
-  onZone, onLine, onMarker, selectedMarker, position = null, onPosition,
+  zones = [], lines = [], shapes = [], markers = [], tool = 'cursor', hideDrawings = false, magnet = true,
+  onShape, onMarker, selectedMarker, position = null, onPosition,
   alertLine = null, onAlertLine,
-  prefs = null, ask = null, openPositions = [],
+  selectedShape = null, onSelectShape, onShapeEdit, editable = true,
+  prefs = null, ask = null, openPositions = [], emptyText,
 }) {
   const [w, setW] = useState(0);
   const [cross, setCross] = useState(null); // { x, y }
-  const [drag, setDrag] = useState(null); // { x0, y0, x1, y1 }
+  const [draw, setDraw] = useState(null); // { pts: [{ x, y }] } shape being drawn
+  const [multi, setMulti] = useState([]); // points of a path being drawn: [{ i, p }]
+  const [ovr, setOvr] = useState(null); // { id, patch } shape being moved or reshaped right now
   const [active, setActive] = useState(null); // 'stop' | 'target' | 'alert' while a line is being dragged
   const [view, setView] = useState({ vis: null, off: 0, vp: 0, vz: 1 }); // zoom and pan
   const viewRef = useRef(view);
@@ -97,7 +176,7 @@ export default function CandleChart({
   const upC = P.up || c.green;
   const downC = P.down || c.red;
   // Only the main chart (the one with drawing callbacks) pans and zooms. Small charts inside scroll views stay still.
-  const pannable = !!onZone;
+  const pannable = !!onShape;
   const tfMin = TF_MIN[tf] || 60;
   const Mms = tfMin * 60000;
   const base = useMemo(() => Math.floor(Date.now() / Mms) * Mms, [Mms]); // open time of the newest candle
@@ -120,6 +199,9 @@ export default function CandleChart({
   }, [n, firstO, pannable]);
 
   useEffect(() => () => { if (g.current && g.current.timer) clearTimeout(g.current.timer); }, []);
+
+  // Points of an unfinished path are dropped when another tool is picked.
+  useEffect(() => { if (tool !== 'path') setMulti([]); }, [tool]);
 
   const visible = view.vis == null ? n : view.vis;
   const off = view.off;
@@ -158,14 +240,42 @@ export default function CandleChart({
   const rawIdx = (x) => Math.floor(first + x / (step || 1));
   const indexAt = (x) => clamp(rawIdx(x), 0, Math.max(0, n - 1));
 
+  // Soft magnet: it only pulls to the candle's open, high, low or close when that value is within a few pixels.
+  // Further away, the point follows the finger freely, so dragging stays smooth.
   const snap = (x, p) => {
     if (!magnet || !n) return p;
     const k = candles[indexAt(x)];
     const opts = [k.o, k.h, k.l, k.c];
-    return opts.reduce((best, v) => (Math.abs(v - p) < Math.abs(best - p) ? v : best), opts[0]);
+    const best = opts.reduce((b, v) => (Math.abs(v - p) < Math.abs(b - p) ? v : b), opts[0]);
+    return Math.abs(yAt(best) - yAt(p)) <= SNAP_PX ? best : p;
   };
 
-  const ticks = [0, 1, 2, 3, 4].map((q) => lo + ((hi - lo) * q) / 4);
+  // Screen position to chart position: i is a (fractional) candle index, p is a price.
+  const rawPt = (x, y) => ({ i: Number((x / (step || 1) + first - 0.5).toFixed(3)), p: priceAt(y) });
+  const toPt = (x, y) => ({ ...rawPt(x, y), p: snap(x, priceAt(y)) });
+
+  /** A ready-made buy / sell / risk-reward box placed at one tap: target at 2R, stop at 1R. */
+  const makePosition = (kind, pt) => {
+    const d = (hi - lo) * 0.1;
+    const isLong = kind !== 'short';
+    const wI = Math.max(6, visible * 0.25);
+    return { kind, pts: [pt, { i: pt.i + wI, p: isLong ? pt.p + d : pt.p - d }], stop: isLong ? pt.p - d / 2 : pt.p + d / 2 };
+  };
+
+  // Price axis: round values (1.1650, 1.1660...) spaced about 46 px apart, so the prices are never crowded.
+  const ticks = useMemo(() => {
+    if (!(hi > lo)) return [];
+    const count = Math.max(3, Math.floor(ph / 46));
+    const stepP = niceStep(hi - lo, count);
+    const startK = Math.ceil(lo / stepP);
+    const out = [];
+    for (let k = startK; out.length < 24; k++) {
+      const v = k * stepP;
+      if (v > hi) break;
+      out.push(v);
+    }
+    return out;
+  }, [lo, hi, ph]);
   const last = n ? candles[n - 1] : null;
   const up = last ? last.c >= last.o : true;
   const bodyW = Math.max(1.5, step * 0.62);
@@ -191,7 +301,129 @@ export default function CandleChart({
     }
   }
 
-  /* ---------- pan and zoom ---------- */
+  /* ---------- drawn shapes: the list shown (with any edit in progress), handles and hit tests ---------- */
+  const shown = ovr ? shapes.map((s) => (s.id === ovr.id ? { ...s, ...ovr.patch } : s)) : shapes;
+  const selShape = editable && tool === 'cursor' && selectedShape ? shown.find((s) => s.id === selectedShape) : null;
+
+  // Line through two points, pushed out to the right edge (ray) or to both edges (extended line).
+  const reach = (x1, y1, x2, y2, both) => {
+    const dx = x2 - x1; const dy = y2 - y1;
+    if (Math.abs(dx) < 0.5) return [x2, padTop, x2, axisY];
+    const m = dy / dx;
+    const xe = dx > 0 ? plotW : 0;
+    const xs = both ? (dx > 0 ? 0 : plotW) : x1;
+    return [xs, y1 + m * (xs - x1), xe, y1 + m * (xe - x1)];
+  };
+
+  /** Geometry of a buy / sell / risk-reward box: entry is pts[0], target is the last point's price, stop is s.stop. */
+  const posGeom = (s) => {
+    const a = s.pts[0]; const b = s.pts[s.pts.length - 1];
+    const isLong = s.kind === 'long' ? true : s.kind === 'short' ? false : b.p >= a.p;
+    const dflt = Math.abs(b.p - a.p) || (hi - lo) * 0.05;
+    const stopP = s.stop != null ? s.stop : (isLong ? a.p - dflt / 2 : a.p + dflt / 2);
+    const ax = xAt(a.i); const bx = xAt(b.i);
+    const x1 = Math.min(ax, bx);
+    const x2 = Math.max(ax, bx, x1 + 24);
+    return { a, b, isLong, stopP, tp: b.p, x1, x2, yE: yAt(a.p), yT: yAt(b.p), yS: yAt(stopP) };
+  };
+
+  /** The handles of a shape: where they are on screen, and how a drag of one changes the shape. */
+  const anchorsOf = (s) => {
+    const pts = s.pts || [];
+    if (!pts.length || !n || s.kind === 'brush') return [];
+    const a = pts[0]; const b = pts[pts.length - 1];
+    const ax = xAt(a.i); const ay = yAt(a.p); const bx = xAt(b.i); const by = yAt(b.p);
+    const tick = (hi - lo) * 0.002;
+
+    // Horizontal line: one handle near the right end that slides it up and down.
+    if (s.kind === 'hline') {
+      return [{ x: Math.max(24, plotW * 0.82), y: ay, set: (pt, ps) => ({ pts: [{ i: ps[0].i, p: pt.p }] }) }];
+    }
+
+    // Position boxes: left handle moves the whole box, middle handles set target and stop, right handle sets the width.
+    if (POSITION_TOOLS.includes(s.kind)) {
+      const gm = posGeom(s);
+      const mx = (gm.x1 + gm.x2) / 2;
+      return [
+        {
+          x: gm.x1, y: gm.yE,
+          set: (pt, ps, o) => {
+            const di = pt.i - ps[0].i; const dp = pt.p - ps[0].p;
+            return { pts: ps.map((q) => ({ i: q.i + di, p: q.p + dp })), ...(o.stop != null ? { stop: o.stop + dp } : null) };
+          },
+        },
+        { x: mx, y: gm.yT, raw: true, set: (pt, ps) => ({ pts: [ps[0], { i: ps[ps.length - 1].i, p: gm.isLong ? Math.max(pt.p, ps[0].p + tick) : Math.min(pt.p, ps[0].p - tick) }] }) },
+        { x: mx, y: gm.yS, raw: true, set: (pt, ps) => ({ stop: gm.isLong ? Math.min(pt.p, ps[0].p - tick) : Math.max(pt.p, ps[0].p + tick) }) },
+        { x: gm.x2, y: gm.yE, raw: true, set: (pt, ps) => ({ pts: [ps[0], { i: Math.max(ps[0].i + 2, pt.i), p: ps[ps.length - 1].p }] }) },
+      ];
+    }
+
+    // Rectangle: four corners and the middle of each edge (corners first, so they win when the box is thin).
+    if (s.kind === 'rect') {
+      const mx = (ax + bx) / 2; const my = (ay + by) / 2;
+      return [
+        { x: ax, y: ay, set: (pt, ps) => ({ pts: [pt, ps[1]] }) },
+        { x: bx, y: ay, set: (pt, ps) => ({ pts: [{ i: ps[0].i, p: pt.p }, { i: pt.i, p: ps[1].p }] }) },
+        { x: bx, y: by, set: (pt, ps) => ({ pts: [ps[0], pt] }) },
+        { x: ax, y: by, set: (pt, ps) => ({ pts: [{ i: pt.i, p: ps[0].p }, { i: ps[1].i, p: pt.p }] }) },
+        { x: mx, y: ay, set: (pt, ps) => ({ pts: [{ i: ps[0].i, p: pt.p }, ps[1]] }) },
+        { x: mx, y: by, set: (pt, ps) => ({ pts: [ps[0], { i: ps[1].i, p: pt.p }] }) },
+        { x: ax, y: my, raw: true, set: (pt, ps) => ({ pts: [{ i: pt.i, p: ps[0].p }, ps[1]] }) },
+        { x: bx, y: my, raw: true, set: (pt, ps) => ({ pts: [ps[0], { i: pt.i, p: ps[1].p }] }) },
+      ];
+    }
+
+    const out = pts.map((q, k) => ({
+      x: xAt(q.i), y: yAt(q.p),
+      set: (pt, ps) => ({ pts: ps.map((o, m) => (m === k ? pt : o)) }),
+    }));
+    // The channel, Fib channel and pitchfork also have a width handle.
+    const offP = s.off || (hi - lo) * 0.12;
+    if (s.kind === 'parallel') out.push({ x: bx, y: yAt(b.p - offP), raw: true, set: (pt, ps) => ({ off: ps[ps.length - 1].p - pt.p }) });
+    if (s.kind === 'fibc' || s.kind === 'pitch') out.push({ x: bx, y: yAt(b.p + offP), raw: true, set: (pt, ps) => ({ off: pt.p - ps[ps.length - 1].p }) });
+    return out;
+  };
+
+  /** True when a touch at (x, y) is on the shape's body. */
+  const hitShape = (s, x, y) => {
+    const pts = s.pts || [];
+    if (!pts.length || !n) return false;
+    const a = pts[0]; const b = pts[pts.length - 1];
+    const ax = xAt(a.i); const ay = yAt(a.p); const bx = xAt(b.i); const by = yAt(b.p);
+    const T = 16;
+    switch (s.kind) {
+      case 'hline': return Math.abs(y - ay) <= T;
+      case 'hray': return Math.abs(y - ay) <= T && x >= ax - T;
+      case 'vline': return Math.abs(x - ax) <= T;
+      case 'avwap': return Math.hypot(x - ax, y - ay) <= T + 4;
+      case 'text': { const wt = String(s.text || 'Note').length * 6.6 + 18; return x >= ax - 6 && x <= ax + wt + 6 && Math.abs(y - ay) <= 18; }
+      case 'trend':
+      case 'arrow': return segDist(x, y, ax, ay, bx, by) <= T;
+      case 'ray': { const r = reach(ax, ay, bx, by, false); return segDist(x, y, r[0], r[1], r[2], r[3]) <= T; }
+      case 'ext': { const r = reach(ax, ay, bx, by, true); return segDist(x, y, r[0], r[1], r[2], r[3]) <= T; }
+      case 'long':
+      case 'short':
+      case 'rr': {
+        const gm = posGeom(s);
+        const top = Math.min(gm.yE, gm.yT, gm.yS); const bot = Math.max(gm.yE, gm.yT, gm.yS);
+        return x >= gm.x1 - T && x <= gm.x2 + T && y >= top - T && y <= bot + T;
+      }
+      case 'brush':
+      case 'path': {
+        for (let k = 1; k < pts.length; k++) {
+          if (segDist(x, y, xAt(pts[k - 1].i), yAt(pts[k - 1].p), xAt(pts[k].i), yAt(pts[k].p)) <= T) return true;
+        }
+        return false;
+      }
+      default: {
+        let x1 = Infinity; let x2 = -Infinity; let y1 = Infinity; let y2 = -Infinity;
+        pts.forEach((q) => { const px = xAt(q.i); const py = yAt(q.p); x1 = Math.min(x1, px); x2 = Math.max(x2, px); y1 = Math.min(y1, py); y2 = Math.max(y2, py); });
+        return x >= x1 - T && x <= x2 + T && y >= y1 - T && y <= y2 + T;
+      }
+    }
+  };
+
+  /* ---------- pan, zoom and editing drawings ---------- */
   const setV = (next) => {
     const vis = clamp(next.vis, MIN_VIS, MAX_VIS);
     const nv = {
@@ -218,9 +450,12 @@ export default function CandleChart({
   const onPanGrant = (e) => {
     const ne = e.nativeEvent;
     const t = ne.touches && ne.touches[0] ? ne.touches[0] : ne;
+    const single = !ne.touches || ne.touches.length < 2;
+    const inPlot = ne.locationX <= plotW && ne.locationY < axisY;
 
-    // Touching a stop loss, take profit or alert line: arm it after a short hold.
-    if (!hideDrawings && (onPosition || onAlertLine) && ne.locationX <= plotW && ne.locationY < axisY && (!ne.touches || ne.touches.length < 2)) {
+    // Touching a stop loss, take profit or alert line. On the grip pill at the right end it moves at once;
+    // on the line itself it moves after a very short hold.
+    if (!hideDrawings && (onPosition || onAlertLine) && inPlot && single) {
       const cands = [];
       if (position && onPosition) {
         cands.push({ kind: 'stop', price: position.stop });
@@ -233,16 +468,39 @@ export default function CandleChart({
         if (d < bestD) { bestD = d; best = cd; }
       });
       if (best && bestD <= GRAB) {
-        const G0 = { mode: 'hold', which: best.kind, armed: false, px: t.pageX, py: t.pageY, d: null, p0: best.price, range: hi - lo, ph, timer: null };
-        G0.timer = setTimeout(() => { if (g.current === G0) { G0.armed = true; setActive(best.kind); } }, HOLD_MS);
+        const onGrip = ne.locationX >= boxRight - GRIP_W;
+        const G0 = { mode: 'hold', which: best.kind, armed: onGrip, px: t.pageX, py: t.pageY, d: null, p0: best.price, range: hi - lo, ph, timer: null };
+        if (onGrip) setActive(best.kind);
+        else G0.timer = setTimeout(() => { if (g.current === G0) { G0.armed = true; setActive(best.kind); } }, HOLD_MS);
         g.current = G0;
         return;
       }
     }
 
+    // Drawings: grab a handle of the selected one, move the selected one, or tap one to select it.
+    if (editable && !hideDrawings && onShapeEdit && inPlot && single) {
+      const lx = ne.locationX; const ly = ne.locationY;
+      const sel = shown.find((s) => s.id === selectedShape);
+      if (sel) {
+        let best = null; let bd = Infinity;
+        anchorsOf(sel).forEach((h) => { const d = Math.hypot(h.x - lx, h.y - ly); if (d < bd) { bd = d; best = h; } });
+        if (best && bd <= HANDLE_GRAB) {
+          g.current = { mode: 'handle', handle: best, orig: sel, px0: t.pageX, py0: t.pageY, moved: 0 };
+          return;
+        }
+        if (hitShape(sel, lx, ly)) {
+          g.current = { mode: 'move', orig: sel, px0: t.pageX, py0: t.pageY, range: hi - lo, ph, step, moved: 0 };
+          return;
+        }
+      }
+      const hit = [...shown].reverse().find((s) => hitShape(s, lx, ly));
+      g.current = { mode: 'pan', px: t.pageX, py: t.pageY, d: null, moved: 0, tapId: hit ? hit.id : null };
+      return;
+    }
+
     g.current = {
       mode: ne.locationX > plotW ? 'price' : ne.locationY > axisY ? 'time' : 'pan',
-      px: t.pageX, py: t.pageY, d: null,
+      px: t.pageX, py: t.pageY, d: null, moved: 0, tapId: null,
     };
   };
   const onPanMove = (e) => {
@@ -250,10 +508,10 @@ export default function CandleChart({
     if (!G || !t || !t.length || !plotW) return;
 
     if (G.mode === 'hold') {
-      if (t.length >= 2) { clearTimeout(G.timer); G.mode = 'pan'; G.d = null; return; }
+      if (t.length >= 2) { clearTimeout(G.timer); G.mode = 'pan'; G.d = null; G.moved = 99; setActive(null); return; }
       if (!G.armed) {
         // Moved before the hold finished: this is a normal pan, not a line drag.
-        if (Math.hypot(t[0].pageX - G.px, t[0].pageY - G.py) > 10) { clearTimeout(G.timer); G.mode = 'pan'; G.px = t[0].pageX; G.py = t[0].pageY; }
+        if (Math.hypot(t[0].pageX - G.px, t[0].pageY - G.py) > 10) { clearTimeout(G.timer); G.mode = 'pan'; G.px = t[0].pageX; G.py = t[0].pageY; G.moved = 99; }
         return;
       }
       const raw = G.p0 - ((t[0].pageY - G.py) / G.ph) * G.range;
@@ -271,60 +529,107 @@ export default function CandleChart({
       return;
     }
 
+    // Reshaping or moving a drawing. The change is shown at once and saved when the finger lifts.
+    if (G.mode === 'handle' || G.mode === 'move') {
+      if (t.length >= 2) return;
+      const dx = t[0].pageX - G.px0; const dy = t[0].pageY - G.py0;
+      let patch;
+      if (G.mode === 'move') {
+        const di = dx / (G.step || 1); const dp = -(dy / G.ph) * G.range;
+        patch = {
+          pts: G.orig.pts.map((q) => ({ ...q, i: q.i + di, p: q.p + dp })),
+          ...(G.orig.stop != null ? { stop: G.orig.stop + dp } : null),
+        };
+      } else {
+        const x = clampX(G.handle.x + dx); const y = clampY(G.handle.y + dy);
+        const pt = G.handle.raw || !magnet ? rawPt(x, y) : toPt(x, y);
+        patch = G.handle.set(pt, G.orig.pts, G.orig);
+      }
+      G.patch = patch;
+      setOvr({ id: G.orig.id, patch });
+      return;
+    }
+
     if (t.length >= 2) {
       // Two fingers: pinch to zoom the time axis.
       const d = Math.hypot(t[0].pageX - t[1].pageX, t[0].pageY - t[1].pageY);
       if (G.d && d > 0) zoomTime(d / G.d, clamp((t[0].locationX + t[1].locationX) / 2, 0, plotW));
       G.d = d;
+      G.moved = 99;
       return;
     }
     if (G.d) { G.d = null; G.px = t[0].pageX; G.py = t[0].pageY; return; } // one finger lifted after a pinch
     const dx = t[0].pageX - G.px; const dy = t[0].pageY - G.py;
     G.px = t[0].pageX; G.py = t[0].pageY;
+    G.moved = (G.moved || 0) + Math.hypot(dx, dy);
     const v = cur();
     if (G.mode === 'price') setV({ ...v, vz: v.vz * Math.exp(-dy / 200) });
     else if (G.mode === 'time') zoomTime(Math.exp(-dx / 200), plotW);
     // Free movement off: only left and right, and the price scale stays fitted to what is on screen.
     else setV({ ...v, off: v.off + dx / (plotW / v.vis), vp: P.free ? v.vp + (dy * v.vz) / ph : 0 });
   };
-  const onPanEnd = () => {
-    if (g.current && g.current.timer) clearTimeout(g.current.timer);
+  const finish = (commit) => {
+    const G = g.current;
+    if (G && G.timer) clearTimeout(G.timer);
+    if (G && commit) {
+      if ((G.mode === 'handle' || G.mode === 'move') && G.patch) onShapeEdit && onShapeEdit(G.orig.id, G.patch);
+      else if (G.mode === 'pan' && G.moved < 8) onSelectShape && onSelectShape(G.tapId || null);
+    }
     g.current = null;
+    setOvr(null);
     setActive(null);
   };
 
-  /* ---------- touch handling (only for drawing tools) ---------- */
-  const interactive = tool === 'rect' || tool === 'hline' || tool === 'crosshair';
+  /* ---------- touch handling (every tool except the cursor) ---------- */
+  const interactive = tool !== 'cursor';
   const clampX = (x) => Math.max(0, Math.min(plotW, x));
   const clampY = (y) => Math.max(padTop, Math.min(axisY, y));
   const pos = (e) => ({ x: clampX(e.nativeEvent.locationX), y: clampY(e.nativeEvent.locationY) });
+  const followsFinger = (t) => TAP_TOOLS.includes(t) || t === 'path';
 
   const onGrant = (e) => {
     const { x, y } = pos(e);
-    if (tool === 'rect') setDrag({ x0: x, y0: y, x1: x, y1: y });
-    else if (tool === 'crosshair') setCross({ x, y });
-    else if (tool === 'hline') setCross({ x, y });
+    if (tool === 'brush') setDraw({ pts: [{ x, y }] });
+    else if (DRAG_TOOLS.includes(tool)) setDraw({ pts: [{ x, y }, { x, y }] });
+    else {
+      if (followsFinger(tool)) setDraw({ pts: [{ x, y }] });
+      setCross({ x, y });
+    }
   };
   const onMove = (e) => {
     const { x, y } = pos(e);
-    if (tool === 'rect') setDrag((d) => (d ? { ...d, x1: x, y1: y } : d));
-    else setCross({ x, y });
+    if (tool === 'brush') setDraw((d) => (d && d.pts.length < 400 ? { pts: [...d.pts, { x, y }] } : d));
+    else if (DRAG_TOOLS.includes(tool)) setDraw((d) => (d ? { pts: [d.pts[0], { x, y }] } : d));
+    else {
+      if (followsFinger(tool)) setDraw({ pts: [{ x, y }] });
+      setCross({ x, y });
+    }
   };
   const onRelease = (e) => {
     const { x, y } = pos(e);
-    if (tool === 'hline') {
-      onLine && onLine(snap(x, priceAt(y)));
-    } else if (tool === 'rect' && drag) {
-      const d = { ...drag, x1: x, y1: y };
-      if (Math.abs(d.y1 - d.y0) >= 6) {
-        const p0 = snap(d.x0, priceAt(d.y0)); const p1 = snap(d.x1, priceAt(d.y1));
-        onZone && onZone({ low: Math.min(p0, p1), high: Math.max(p0, p1) });
-      }
+    if (tool === 'brush' && draw) {
+      if (draw.pts.length > 3 && onShape) onShape({ kind: 'brush', pts: draw.pts.map((q) => rawPt(q.x, q.y)) });
+    } else if (tool === 'path') {
+      if (n) setMulti((m) => [...m, toPt(x, y)]);
+    } else if (POSITION_TOOLS.includes(tool)) {
+      onShape && onShape(makePosition(tool, toPt(x, y)));
+    } else if (TAP_TOOLS.includes(tool)) {
+      onShape && onShape({ kind: tool, pts: [toPt(x, y)] });
+    } else if (DRAG_TOOLS.includes(tool) && draw) {
+      const p0 = draw.pts[0];
+      if (Math.hypot(x - p0.x, y - p0.y) >= 8 && onShape) onShape({ kind: tool, pts: buildPts(tool, toPt(p0.x, p0.y), toPt(x, y)), off: (hi - lo) * 0.12 });
     }
-    setDrag(null);
+    setDraw(null);
     if (tool !== 'crosshair') setCross(null);
   };
-  const onEnd = () => { setDrag(null); setCross(null); };
+  const onEnd = () => { setDraw(null); setCross(null); };
+
+  // "Tap to finish up": saves the path, or does nothing until it has two points.
+  const finishMulti = () => {
+    if (multi.length < 2) return;
+    onShape && onShape({ kind: 'path', pts: multi });
+    setMulti([]);
+  };
 
   const crossK = cross && n ? candles[indexAt(cross.x)] : null;
   const tagTop = last ? Math.max(padTop - 8, Math.min(axisY - 24, yAt(last.c) - 16)) : 0;
@@ -353,6 +658,346 @@ export default function CandleChart({
   const myPos = P.positions && !hideDrawings ? openPositions : [];
   const readK = crossK || last;
   const readCol = readK && readK.c >= readK.o ? upC : downC;
+
+  /* ---------- drawn shapes ---------- */
+  const tag = (x, y, text, fill, fg) => {
+    const wt = text.length * 6.1 + 12;
+    return (
+      <>
+        <Rect x={x - wt / 2} y={y - 9} width={wt} height={18} rx={5} fill={fill} />
+        <SvgText x={x} y={y + 4} fill={fg} fontSize={10} fontWeight="800" textAnchor="middle">{text}</SvgText>
+      </>
+    );
+  };
+
+  const renderShape = (s, key, ghost) => {
+    const pts = s.pts || [];
+    if (!pts.length || !n) return null;
+    const a = pts[0]; const b = pts[pts.length - 1];
+    const ax = xAt(a.i); const ay = yAt(a.p); const bx = xAt(b.i); const by = yAt(b.p);
+    // Style chosen in the drawing's toolbar. Anything not set keeps the defaults.
+    const sc = s.color || c.lavender;
+    const SW = s.width || 1.75;
+    const dashStr = DASH[s.dash];
+    const fillC = s.fillColor || sc;
+    const fo = s.fillOn === false ? 0 : (s.fillOpacity != null ? s.fillOpacity : 0.14);
+    const offP = s.off || (hi - lo) * 0.12;
+    const ln = (x1, y1, x2, y2, extra) => <Line x1={x1} y1={y1} x2={x2} y2={y2} stroke={sc} strokeWidth={SW} strokeDasharray={dashStr} {...(extra || {})} />;
+    const dot = (x, y) => <Circle cx={x} cy={y} r={3.5} fill={sc} />;
+    const rng = () => {
+      const k1 = clamp(Math.round(Math.min(a.i, b.i)), 0, n - 1);
+      const k2 = clamp(Math.round(Math.max(a.i, b.i)), 0, n - 1);
+      return [k1, k2];
+    };
+    let body = null;
+
+    switch (s.kind) {
+      case 'trend':
+        body = <>{ln(ax, ay, bx, by)}{dot(ax, ay)}{dot(bx, by)}</>;
+        break;
+      case 'ray': {
+        const r = reach(ax, ay, bx, by, false);
+        body = <>{ln(r[0], r[1], r[2], r[3])}{dot(ax, ay)}</>;
+        break;
+      }
+      case 'ext': {
+        const r = reach(ax, ay, bx, by, true);
+        body = <>{ln(r[0], r[1], r[2], r[3])}{dot(ax, ay)}{dot(bx, by)}</>;
+        break;
+      }
+      case 'hline':
+        body = (
+          <>
+            {ln(0, ay, plotW, ay)}
+            <SvgText x={6} y={ay - 4} fill={c.text} fontSize={10} fontWeight="700">{`${s.alert ? 'ALERT · ' : ''}${fmt(a.p)}`}</SvgText>
+          </>
+        );
+        break;
+      case 'rect':
+        body = <Rect x={Math.min(ax, bx)} y={Math.min(ay, by)} width={Math.max(1, Math.abs(bx - ax))} height={Math.max(1, Math.abs(by - ay))} fill={fillC} fillOpacity={fo} stroke={sc} strokeWidth={SW} strokeDasharray={dashStr} />;
+        break;
+      case 'triangle': {
+        const q = pts.length >= 3 ? pts : [a, b, b];
+        body = <Polygon points={q.map((m) => `${xAt(m.i)},${yAt(m.p)}`).join(' ')} fill={fillC} fillOpacity={fo} stroke={sc} strokeWidth={SW} strokeDasharray={dashStr} strokeLinejoin="round" />;
+        break;
+      }
+      case 'hray':
+        body = (
+          <>
+            {ln(ax, ay, plotW, ay)}
+            {dot(ax, ay)}
+            <SvgText x={ax + 6} y={ay - 4} fill={c.text} fontSize={10} fontWeight="700">{fmt(a.p)}</SvgText>
+          </>
+        );
+        break;
+      case 'vline':
+        body = <>{ln(ax, padTop, ax, axisY, { strokeDasharray: dashStr || '6 4' })}{dot(ax, ay)}</>;
+        break;
+      case 'parallel': {
+        const y1b = yAt(a.p - offP); const y2b = yAt(b.p - offP);
+        body = (
+          <>
+            <Polygon points={`${ax},${ay} ${bx},${by} ${bx},${y2b} ${ax},${y1b}`} fill={fillC} fillOpacity={fo * 0.8} />
+            {ln(ax, ay, bx, by)}
+            {ln(ax, y1b, bx, y2b)}
+            {ln(ax, (ay + y1b) / 2, bx, (by + y2b) / 2, { strokeDasharray: '4 4', strokeOpacity: 0.7 })}
+            {dot(ax, ay)}{dot(bx, by)}
+          </>
+        );
+        break;
+      }
+      case 'regression': {
+        const [k1, k2] = rng();
+        if (k2 - k1 < 2) { body = null; break; }
+        const m = k2 - k1 + 1;
+        let sx = 0; let sy = 0; let sxx = 0; let sxy = 0;
+        for (let k = k1; k <= k2; k++) { const xx = k - k1; const yy = candles[k].c; sx += xx; sy += yy; sxx += xx * xx; sxy += xx * yy; }
+        const den = m * sxx - sx * sx || 1;
+        const slope = (m * sxy - sx * sy) / den;
+        const icpt = (sy - slope * sx) / m;
+        let ss = 0;
+        for (let k = k1; k <= k2; k++) { const rr = candles[k].c - (icpt + slope * (k - k1)); ss += rr * rr; }
+        const sd = Math.sqrt(ss / m);
+        const pAt = (k, o) => icpt + slope * (k - k1) + o;
+        const xa = xAt(k1); const xb = xAt(k2);
+        body = (
+          <>
+            <Polygon points={`${xa},${yAt(pAt(k1, 2 * sd))} ${xb},${yAt(pAt(k2, 2 * sd))} ${xb},${yAt(pAt(k2, -2 * sd))} ${xa},${yAt(pAt(k1, -2 * sd))}`} fill={fillC} fillOpacity={fo * 0.6} />
+            {ln(xa, yAt(pAt(k1, 0)), xb, yAt(pAt(k2, 0)))}
+            {ln(xa, yAt(pAt(k1, 2 * sd)), xb, yAt(pAt(k2, 2 * sd)), { strokeDasharray: '5 4' })}
+            {ln(xa, yAt(pAt(k1, -2 * sd)), xb, yAt(pAt(k2, -2 * sd)), { strokeDasharray: '5 4' })}
+          </>
+        );
+        break;
+      }
+      case 'ellipse':
+        body = <Ellipse cx={(ax + bx) / 2} cy={(ay + by) / 2} rx={Math.max(1, Math.abs(bx - ax) / 2)} ry={Math.max(1, Math.abs(by - ay) / 2)} fill={fillC} fillOpacity={fo * 0.8} stroke={sc} strokeWidth={SW} strokeDasharray={dashStr} />;
+        break;
+      case 'brush':
+        body = <Polyline points={pts.map((q) => `${xAt(q.i)},${yAt(q.p)}`).join(' ')} fill="none" stroke={sc} strokeWidth={Math.max(2.5, SW)} strokeDasharray={dashStr} strokeLinejoin="round" strokeLinecap="round" />;
+        break;
+      case 'path': {
+        if (pts.length < 2) { body = dot(ax, ay); break; }
+        const p2 = pts[pts.length - 2];
+        const px = xAt(p2.i); const py = yAt(p2.p);
+        const ang = Math.atan2(by - py, bx - px);
+        const hx1 = bx - 12 * Math.cos(ang - 0.45); const hy1 = by - 12 * Math.sin(ang - 0.45);
+        const hx2 = bx - 12 * Math.cos(ang + 0.45); const hy2 = by - 12 * Math.sin(ang + 0.45);
+        body = (
+          <>
+            <Polyline points={pts.map((q) => `${xAt(q.i)},${yAt(q.p)}`).join(' ')} fill="none" stroke={sc} strokeWidth={SW} strokeDasharray={dashStr} strokeLinejoin="round" strokeLinecap="round" />
+            <Polygon points={`${bx},${by} ${hx1},${hy1} ${hx2},${hy2}`} fill={sc} />
+          </>
+        );
+        break;
+      }
+      case 'arrow': {
+        const ang = Math.atan2(by - ay, bx - ax);
+        const hx1 = bx - 11 * Math.cos(ang - 0.45); const hy1 = by - 11 * Math.sin(ang - 0.45);
+        const hx2 = bx - 11 * Math.cos(ang + 0.45); const hy2 = by - 11 * Math.sin(ang + 0.45);
+        body = <>{ln(ax, ay, bx, by)}<Polygon points={`${bx},${by} ${hx1},${hy1} ${hx2},${hy2}`} fill={sc} /></>;
+        break;
+      }
+      case 'text': {
+        const t = String(s.text || 'Note');
+        const wt = t.length * 6.6 + 18;
+        body = (
+          <>
+            <Rect x={ax} y={ay - 12} width={wt} height={24} rx={7} fill={c.elevated2} stroke={sc} strokeWidth={1} />
+            <SvgText x={ax + 9} y={ay + 4} fill={c.text} fontSize={12} fontWeight="700">{t}</SvgText>
+          </>
+        );
+        break;
+      }
+      case 'fibr':
+      case 'fibe': {
+        const lv = s.kind === 'fibr' ? FIB_R : FIB_E;
+        const x1 = Math.min(ax, bx);
+        body = (
+          <>
+            {ln(ax, ay, bx, by, { strokeDasharray: '4 4', strokeOpacity: 0.7 })}
+            {lv.map((r) => {
+              const p = s.kind === 'fibr' ? b.p + (a.p - b.p) * r : a.p + (b.p - a.p) * r;
+              const y = yAt(p);
+              return (
+                <G key={r}>
+                  <Line x1={x1} x2={plotW} y1={y} y2={y} stroke={sc} strokeOpacity={r === 0 || r === 1 ? 0.95 : 0.55} strokeWidth={1} />
+                  <SvgText x={x1 + 4} y={y - 3} fill={c.text} fontSize={9} fontFamily={mono}>{`${r} (${fmt(p)})`}</SvgText>
+                </G>
+              );
+            })}
+          </>
+        );
+        break;
+      }
+      case 'fibc':
+        body = (
+          <>
+            {FIB_C.map((r) => {
+              const r2 = reach(ax, yAt(a.p + offP * r), bx, yAt(b.p + offP * r), false);
+              return (
+                <G key={r}>
+                  <Line x1={r2[0]} y1={r2[1]} x2={r2[2]} y2={r2[3]} stroke={sc} strokeWidth={r === 0 ? SW : 1.25} strokeOpacity={r === 0 ? 1 : 0.65} />
+                  <SvgText x={Math.min(Math.max(r2[2], 30), plotW) - 4} y={r2[3] - 3} fill={c.text} fontSize={9} fontFamily={mono} textAnchor="end">{String(r)}</SvgText>
+                </G>
+              );
+            })}
+          </>
+        );
+        break;
+      case 'pitch': {
+        const yU = yAt(b.p + offP); const yL = yAt(b.p - offP);
+        const dxp = (bx - ax) || 1; const dyp = by - ay;
+        const med = reach(ax, ay, bx, by, false);
+        const upr = reach(bx, yU, bx + dxp, yU + dyp, false);
+        const lwr = reach(bx, yL, bx + dxp, yL + dyp, false);
+        body = (
+          <>
+            {ln(med[0], med[1], med[2], med[3])}
+            {ln(upr[0], upr[1], upr[2], upr[3], { strokeDasharray: '5 4' })}
+            {ln(lwr[0], lwr[1], lwr[2], lwr[3], { strokeDasharray: '5 4' })}
+            {ln(ax, ay, bx, yU, { strokeOpacity: 0.4, strokeWidth: 1 })}
+            {ln(ax, ay, bx, yL, { strokeOpacity: 0.4, strokeWidth: 1 })}
+            {dot(ax, ay)}
+          </>
+        );
+        break;
+      }
+      case 'long':
+      case 'short':
+      case 'rr': {
+        const gm = posGeom(s);
+        const { isLong, x1, x2, yE, yT, yS, tp, stopP } = gm;
+        const reward = Math.abs(tp - a.p); const risk = Math.abs(a.p - stopP);
+        const rr = risk > 0 ? reward / risk : 0;
+        const pctT = a.p ? (reward / a.p) * 100 : 0; const pctS = a.p ? (risk / a.p) * 100 : 0;
+        const tCol = s.targetColor || c.green; const sCol = s.stopColor || c.red;
+        const zo = s.fillOn === false ? 0 : (s.fillOpacity != null ? s.fillOpacity : 0.2);
+        body = (
+          <>
+            <Rect x={x1} y={Math.min(yE, yT)} width={x2 - x1} height={Math.max(1, Math.abs(yT - yE))} fill={tCol} fillOpacity={zo} />
+            <Rect x={x1} y={Math.min(yE, yS)} width={x2 - x1} height={Math.max(1, Math.abs(yS - yE))} fill={sCol} fillOpacity={zo} />
+            <Line x1={x1} x2={x2} y1={yE} y2={yE} stroke={s.color || c.text} strokeWidth={s.width || 1.5} strokeDasharray={dashStr} />
+            <SvgText x={x1 + 6} y={yT + (isLong ? 13 : -4)} fill={tCol} fontSize={10} fontWeight="800">{`Target ${fmt(tp)} · ${pctT.toFixed(2)}%`}</SvgText>
+            <SvgText x={x1 + 6} y={yS + (isLong ? -4 : 13)} fill={sCol} fontSize={10} fontWeight="800">{`Stop ${fmt(stopP)} · ${pctS.toFixed(2)}%`}</SvgText>
+            <SvgText x={x1 + 6} y={yE + (isLong ? -4 : 13)} fill={c.text} fontSize={10} fontWeight="700">{`${isLong ? 'Buy' : 'Sell'} ${fmt(a.p)}`}</SvgText>
+            {tag((x1 + x2) / 2, yE, `R:R ${rr.toFixed(2)}`, c.elevated2, c.text)}
+          </>
+        );
+        break;
+      }
+      case 'pmeasure': {
+        const diff = b.p - a.p; const pct = a.p ? (diff / a.p) * 100 : 0;
+        const col = diff >= 0 ? c.green : c.red;
+        const mx = (ax + bx) / 2;
+        body = (
+          <>
+            <Rect x={Math.min(ax, bx)} y={Math.min(ay, by)} width={Math.max(1, Math.abs(bx - ax))} height={Math.max(1, Math.abs(by - ay))} fill={col} fillOpacity={0.12} stroke={col} strokeDasharray="4 3" strokeWidth={1} />
+            <Line x1={mx} y1={ay} x2={mx} y2={by} stroke={col} strokeWidth={1.5} />
+            {tag(mx, (ay + by) / 2, `${diff >= 0 ? '+' : '−'}${fmt(Math.abs(diff))} (${pct.toFixed(2)}%)`, col, c.black)}
+          </>
+        );
+        break;
+      }
+      case 'tmeasure': {
+        const bars = Math.round(Math.abs(b.i - a.i));
+        const x1 = Math.min(ax, bx); const x2 = Math.max(ax, bx);
+        body = (
+          <>
+            <Rect x={x1} y={padTop} width={Math.max(1, x2 - x1)} height={axisY - padTop} fill={fillC} fillOpacity={fo} />
+            <Line x1={x1} x2={x1} y1={padTop} y2={axisY} stroke={sc} strokeWidth={1} />
+            <Line x1={x2} x2={x2} y1={padTop} y2={axisY} stroke={sc} strokeWidth={1} />
+            {tag((x1 + x2) / 2, (padTop + axisY) / 2, `${bars} bars · ${durText(bars * tfMin)}`, sc, c.black)}
+          </>
+        );
+        break;
+      }
+      case 'avwap': {
+        const k0 = clamp(Math.round(a.i), 0, n - 1);
+        let sw = 0; let sv = 0; const xy = [];
+        for (let k = k0; k < n; k++) {
+          const q = candles[k]; const wq = (q.h - q.l) || 1e-9;
+          sw += wq; sv += wq * ((q.h + q.l + q.c) / 3);
+          xy.push([xAt(k), yAt(sv / sw)]);
+        }
+        const vc = s.color || ASK_COLOR;
+        body = xy.length ? (
+          <>
+            <Polyline points={xy.map((q) => `${q[0]},${q[1]}`).join(' ')} fill="none" stroke={vc} strokeWidth={Math.max(2, SW)} strokeDasharray={dashStr} strokeLinejoin="round" />
+            <Circle cx={xy[0][0]} cy={xy[0][1]} r={4} fill={vc} />
+            <SvgText x={xy[0][0] + 8} y={xy[0][1] - 6} fill={vc} fontSize={10} fontWeight="800">AVWAP</SvgText>
+          </>
+        ) : null;
+        break;
+      }
+      case 'vprofile': {
+        const [k1, k2] = rng();
+        if (k2 < k1) { body = null; break; }
+        let l2 = Infinity; let h2 = -Infinity;
+        for (let k = k1; k <= k2; k++) { l2 = Math.min(l2, candles[k].l); h2 = Math.max(h2, candles[k].h); }
+        const BINS = 24; const bh = (h2 - l2) / BINS || 1;
+        const hist = Array(BINS).fill(0);
+        for (let k = k1; k <= k2; k++) {
+          const b0 = clamp(Math.floor((candles[k].l - l2) / bh), 0, BINS - 1);
+          const b1 = clamp(Math.floor((candles[k].h - l2) / bh), 0, BINS - 1);
+          for (let q = b0; q <= b1; q++) hist[q] += 1;
+        }
+        const mxh = Math.max(...hist) || 1;
+        const poc = hist.indexOf(mxh);
+        const xa = xAt(k1); const span = Math.max(40, (xAt(k2) - xa) * 0.9);
+        body = (
+          <>
+            <Line x1={xa} x2={xa} y1={yAt(h2)} y2={yAt(l2)} stroke={sc} strokeWidth={1} />
+            {hist.map((v, q) => {
+              const yTop = yAt(l2 + (q + 1) * bh); const yBot = yAt(l2 + q * bh);
+              return <Rect key={q} x={xa} y={yTop} width={(v / mxh) * span} height={Math.max(1, yBot - yTop - 1)} fill={fillC} fillOpacity={q === poc ? 0.55 : 0.25} />;
+            })}
+            <SvgText x={xa + 4} y={yAt(h2) - 4} fill={c.text} fontSize={9} fontWeight="700">VP</SvgText>
+          </>
+        );
+        break;
+      }
+      case 'elliott': {
+        const wp = WAVES.map(([tx, ty]) => ({ x: xAt(a.i + (b.i - a.i) * tx), y: yAt(a.p + (b.p - a.p) * ty) }));
+        body = (
+          <>
+            <Polyline points={wp.map((q) => `${q.x},${q.y}`).join(' ')} fill="none" stroke={sc} strokeWidth={Math.max(2, SW)} strokeDasharray={dashStr} strokeLinejoin="round" />
+            {wp.map((q, k) => (
+              <G key={k}>
+                <Circle cx={q.x} cy={q.y} r={9} fill={c.bg} stroke={sc} strokeWidth={1.5} />
+                <SvgText x={q.x} y={q.y + 3.5} fill={c.text} fontSize={10} fontWeight="800" textAnchor="middle">{String(k)}</SvgText>
+              </G>
+            ))}
+          </>
+        );
+        break;
+      }
+      default:
+        body = null;
+    }
+
+    // Text added with the T button of the drawing's toolbar (the Text tool keeps its own box).
+    const noteEl = s.note && s.kind !== 'text' && body ? (
+      <SvgText x={Math.min(ax, bx) + 6} y={Math.min(ay, by) - 8} fill={c.text} fontSize={12} fontWeight="700">{s.note}</SvgText>
+    ) : null;
+    return <G key={key} opacity={ghost ? 0.7 : 1}>{body}{noteEl}</G>;
+  };
+
+  // The drawing that follows the finger (or the points tapped so far for a path).
+  let preview = null;
+  if (n) {
+    const lastTouch = draw ? draw.pts[draw.pts.length - 1] : null;
+    if (tool === 'path') {
+      const ps = [...multi];
+      if (lastTouch) ps.push(rawPt(lastTouch.x, lastTouch.y));
+      if (ps.length) preview = { kind: 'path', pts: ps };
+    } else if (draw) {
+      if (tool === 'brush') preview = { kind: 'brush', pts: draw.pts.map((q) => rawPt(q.x, q.y)) };
+      else if (POSITION_TOOLS.includes(tool)) preview = makePosition(tool, rawPt(lastTouch.x, lastTouch.y));
+      else if (TAP_TOOLS.includes(tool)) preview = { kind: tool, pts: [rawPt(lastTouch.x, lastTouch.y)], text: tool === 'text' ? 'Note' : undefined };
+      else preview = { kind: tool, pts: buildPts(tool, rawPt(draw.pts[0].x, draw.pts[0].y), rawPt(lastTouch.x, lastTouch.y)), off: (hi - lo) * 0.12 };
+    }
+  }
 
   return (
     <View style={{ height, width: '100%' }} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
@@ -474,6 +1119,10 @@ export default function CandleChart({
                 );
               }) : null}
 
+              {/* drawn shapes: lines, rectangles, triangles, channels, fibs, positions, measurements, text, path, brush... */}
+              {!hideDrawings ? shown.map((sh) => renderShape(sh, sh.id)) : null}
+              {preview ? renderShape(preview, 'preview', true) : null}
+
               {/* position: reward zone, risk zone, entry / stop loss / take profit lines */}
               {showPos ? (() => {
                 const x0 = Math.max(0, posX - step / 2);
@@ -501,7 +1150,7 @@ export default function CandleChart({
                 );
               })() : null}
 
-              {/* alert line: press and hold, then drag */}
+              {/* alert line: touch the pill and drag */}
               {showAlert ? (
                 <>
                   <Line x1={0} x2={plotW} y1={alertY} y2={alertY} stroke={c.blue} strokeWidth={gripA ? 3 : 1.75} strokeDasharray="6 4" />
@@ -509,12 +1158,23 @@ export default function CandleChart({
                   <SvgText x={boxRight - 42} y={alertY + 4} fill="#FFFFFF" fontSize={10} fontWeight="800" textAnchor="middle">≡ ALERT</SvgText>
                 </>
               ) : null}
-
-              {/* zone being dragged */}
-              {drag ? (
-                <Rect x={0} y={Math.min(drag.y0, drag.y1)} width={plotW} height={Math.abs(drag.y1 - drag.y0)} fill={c.lime} fillOpacity={0.2} stroke={c.lime} strokeDasharray="4 3" />
-              ) : null}
             </G>
+
+            {/* rounded-square handles on the selected drawing: drag one to reshape it */}
+            {selShape && !hideDrawings ? anchorsOf(selShape).map((h, k) => (
+              <Rect
+                key={`h${k}`}
+                x={clamp(h.x, 0, plotW) - HANDLE / 2}
+                y={clamp(h.y, padTop, axisY) - HANDLE / 2}
+                width={HANDLE}
+                height={HANDLE}
+                rx={5}
+                fill={c.bg}
+                fillOpacity={0.9}
+                stroke={c.blue}
+                strokeWidth={2.5}
+              />
+            )) : null}
 
             {/* entry time marker */}
             {showPos && posX >= 0 && posX <= plotW ? (
@@ -533,6 +1193,18 @@ export default function CandleChart({
                 <React.Fragment key={`lb${l.id || i}`}>
                   <Rect x={plotW + 1} y={y - 9} width={AX - 2} height={18} rx={4} fill={c.elevated2} stroke={c.borderStrong} />
                   <SvgText x={plotW + 6} y={y + 4} fill={c.text} fontSize={10} fontFamily={mono}>{fmt(l.price)}</SvgText>
+                </React.Fragment>
+              );
+            }) : null}
+
+            {/* price labels for horizontal lines you drew */}
+            {!hideDrawings ? shown.filter((s) => s.kind === 'hline').map((s) => {
+              const y = yAt(s.pts[0].p);
+              if (!inPlotY(y)) return null;
+              return (
+                <React.Fragment key={`hl${s.id}`}>
+                  <Rect x={plotW + 1} y={y - 9} width={AX - 2} height={18} rx={4} fill={c.elevated2} stroke={c.borderStrong} />
+                  <SvgText x={plotW + 6} y={y + 4} fill={c.text} fontSize={10} fontFamily={mono}>{fmt(s.pts[0].p)}</SvgText>
                 </React.Fragment>
               );
             }) : null}
@@ -585,7 +1257,7 @@ export default function CandleChart({
             <Line x1={w - 0.5} x2={w - 0.5} y1={boxTop + 0.5} y2={axisY} stroke={c.borderStrong} strokeWidth={1} />
           </Svg>
 
-          {/* pan and zoom layer: sits under the markers and is replaced by the drawing layer when a drawing tool is active */}
+          {/* pan, zoom and edit layer: sits under the markers and is replaced by the drawing layer when a drawing tool is active */}
           {pannable && !interactive ? (
             <View
               style={{ position: 'absolute', left: 0, top: 0, width: w, height }}
@@ -594,8 +1266,8 @@ export default function CandleChart({
               onResponderTerminationRequest={() => false}
               onResponderGrant={onPanGrant}
               onResponderMove={onPanMove}
-              onResponderRelease={onPanEnd}
-              onResponderTerminate={onPanEnd}
+              onResponderRelease={() => finish(true)}
+              onResponderTerminate={() => finish(false)}
             />
           ) : null}
 
@@ -671,6 +1343,29 @@ export default function CandleChart({
               onResponderRelease={onRelease}
               onResponderTerminate={onEnd}
             />
+          ) : null}
+
+          {/* path tool: "Tap to finish up" banner with a trash button to throw the points away */}
+          {tool === 'path' ? (
+            <View style={{ position: 'absolute', left: 56, right: 12, top: topInset + 8, height: 44, borderRadius: 12, borderWidth: 1, borderColor: c.borderStrong, backgroundColor: c.elevated, flexDirection: 'row', alignItems: 'center', overflow: 'hidden' }}>
+              <Pressable
+                onPress={finishMulti}
+                accessibilityRole="button"
+                accessibilityLabel="Finish path"
+                style={({ pressed }) => [{ flex: 1, height: 44, alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.6 }]}
+              >
+                <Text style={{ color: multi.length >= 2 ? c.text : c.muted, fontWeight: '700', fontSize: 14 }}>{multi.length >= 2 ? 'Tap to finish up' : 'Tap the chart to add points'}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setMulti([])}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Discard path"
+                style={({ pressed }) => [{ width: 48, height: 44, alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.6 }]}
+              >
+                <Icon name="trash-2" size={18} color={c.muted} />
+              </Pressable>
+            </View>
           ) : null}
         </>
       ) : null}

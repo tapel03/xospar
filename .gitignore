@@ -4,3 +4,6 @@ node_modules
 dist
 mobile/android/app/build
 mobile/android/.gradle
+
+mobile/android
+mobile/ios

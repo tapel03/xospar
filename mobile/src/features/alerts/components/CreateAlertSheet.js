@@ -3,7 +3,7 @@ import { View, Pressable } from 'react-native';
 import { Sheet, T, Row, Chip, Segmented, Field, Button, Icon } from '../../../components/ui';
 import { colors as c } from '../../../theme/tokens';
 import { useStore } from '../../../app/store';
-import { assetBy, fmtPrice } from '../../../mocks/mock';
+import { assetBy, fmtPrice } from '../../../data/assets';
 
 const CONDS = {
   zone: ['Enters zone', 'Exits zone', 'Returns to zone'],

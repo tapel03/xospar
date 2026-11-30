@@ -111,7 +111,7 @@ export default function MentorIntake({ name, onDone, onSkip }) {
   return (
     <View style={{ flex: 1 }}>
       <Row gap={6} style={{ marginBottom: 14 }}>
-        {steps.map((s, n) => <View key={s} style={{ flex: 1, height: 4, borderRadius: 2, backgroundColor: n <= i ? c.lavender : c.border }} />)}
+        {steps.map((s, n) => <View key={s} style={{ flex: 1, height: 4, borderRadius: 2, backgroundColor: n <= i ? c.text : c.border }} />)}
       </Row>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ gap: 10, paddingBottom: 16 }} showsVerticalScrollIndicator={false}>
         {i === 0 ? <T v="small" muted>Hi {name}, a few quick questions so I can help you properly.</T> : null}
@@ -125,10 +125,10 @@ export default function MentorIntake({ name, onDone, onSkip }) {
               onPress={() => press(o)}
               accessibilityRole={q.multi ? 'checkbox' : 'button'}
               accessibilityState={{ checked: on }}
-              style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 16, borderWidth: on ? 2 : 1, borderColor: on ? c.lavender : c.border, backgroundColor: on ? c.elevated2 : c.elevated }, pressed && { opacity: 0.8 }]}
+              style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 16, borderWidth: on ? 2 : 1, borderColor: on ? c.text : c.border, backgroundColor: on ? c.elevated2 : c.elevated }, pressed && { opacity: 0.8 }]}
             >
               <T v="h3" style={{ flex: 1, fontWeight: on ? '700' : '500' }}>{o}</T>
-              <View style={{ width: 24, height: 24, borderRadius: 7, borderWidth: on ? 0 : 1.5, borderColor: c.borderStrong, backgroundColor: on ? c.lavender : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
+              <View style={{ width: 24, height: 24, borderRadius: 7, borderWidth: on ? 0 : 1.5, borderColor: c.borderStrong, backgroundColor: on ? c.text : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
                 {on ? <Icon name="check" size={15} color="#FFFFFF" /> : null}
               </View>
             </Pressable>
