@@ -19,8 +19,8 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_BASE_URL": "https://api.example.com",
-        "EXPO_PUBLIC_WS_URL": "wss://api.example.com/ws"
+        "EXPO_PUBLIC_API_BASE_URL": "https://xospar.onrender.com",
+        "EXPO_PUBLIC_WS_URL": "wss://xospar.onrender.com/ws"
       }
     },
     "production": {
@@ -30,8 +30,8 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_BASE_URL": "https://api.example.com",
-        "EXPO_PUBLIC_WS_URL": "wss://api.example.com/ws"
+        "EXPO_PUBLIC_API_BASE_URL": "https://xospar.onrender.com",
+        "EXPO_PUBLIC_WS_URL": "wss://xospar.onrender.com/ws"
       }
     }
   },

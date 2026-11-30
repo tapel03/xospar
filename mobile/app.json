@@ -18,9 +18,7 @@
     "web": {
       "bundler": "metro"
     },
-    "runtimeVersion": {
-      "policy": "appVersion"
-    },
+    "runtimeVersion": "1.0.0",
     "android": {
       "edgeToEdgeEnabled": true,
       "package": "com.edgeline.app",
