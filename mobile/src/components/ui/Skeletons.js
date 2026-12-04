@@ -362,7 +362,7 @@ export function NotificationsSkeleton() {
   );
 }
 
-/** Asset detail: price header, top bar, the chart with its price column, and the bottom action bar. */
+/** Asset detail: price header, the chart with its price column, and the toolbar. */
 export function AssetSkeleton() {
   return (
     <View pointerEvents="none" style={{ flex: 1, backgroundColor: c.bg }}>
@@ -375,7 +375,6 @@ export function AssetSkeleton() {
             <Bone w={190} h={10} />
           </View>
         </Row>
-        <Row gap={6}><Bone w={96} h={40} r={12} /><Bone w={60} h={40} r={12} /><View style={{ flex: 1 }} /><Bone w={64} h={40} r={12} /></Row>
       </View>
       <View style={{ flex: 1, flexDirection: 'row', marginTop: 4 }}>
         <View style={{ flex: 1 }}><Bone h="100%" r={0} /></View>
@@ -384,7 +383,7 @@ export function AssetSkeleton() {
         </View>
       </View>
       <Row style={{ justifyContent: 'space-around', paddingVertical: 14, borderTopWidth: 1, borderTopColor: c.border, backgroundColor: c.bgAlt }}>
-        {range(5).map((i) => <Bone key={i} w={22} h={22} r={11} />)}
+        {range(7).map((i) => <Bone key={i} w={22} h={22} r={11} />)}
       </Row>
     </View>
   );

@@ -6,6 +6,7 @@ import { Screen, PageTitle, T, Card, Row, AITag, Badge, Button, Bar, Icon, Discl
 import { corrSyms as SYMS, corrPeriods, appSymOf } from '../data/correlation';
 import { useCorrelation } from '../components/AssetInsights';
 import { useAssetCandles } from '../hooks/useAssetCandles';
+import { useLocalCorrelation } from '../hooks/useLocalCorrelation';
 
 const seen = {};   // period -> matrix, kept while the app is open for the "historical correlation" rows
 
@@ -105,9 +106,17 @@ function PctInput({ label, value, onChange, placeholder }) {
 
 export default function CorrelationScreen({ go }) {
   const [period, setPeriod] = useState('30D');
-  const data = useCorrelation(period);
-  if (data.status === 'ready') seen[period] = data.matrix;
-  const corrSyms = data.status === 'ready' ? data.symbols : SYMS;
+  // The server's numbers when it has them; otherwise worked out on the phone from the candles.
+  const server = useCorrelation(period);
+  // The server fills the table in while it builds, so use its numbers whenever it has any. Only if it
+  // cannot answer at all (error or off) does the phone work the numbers out itself from the candles.
+  const serverHas = !!server.matrix && (server.available || []).some(Boolean);
+  const serverBusy = server.status === 'loading' || server.status === 'building' || serverHas;
+  const local = useLocalCorrelation(period, !serverBusy);
+  const data = serverBusy ? server : local;
+  if (data.status === 'ready' && data.matrix) seen[period] = data.matrix;
+  const hasMatrix = data.status === 'ready' || !!data.matrix;   // a partly filled table is shown while it loads
+  const corrSyms = hasMatrix ? data.symbols : SYMS;
   const [tfOpen, setTfOpen] = useState(false);
   const [sel, setSel] = useState([corrSyms.indexOf('AUDCAD'), corrSyms.indexOf('AUDJPY')]);
   const [focus, setFocus] = useState(null);
@@ -120,17 +129,21 @@ export default function CorrelationScreen({ go }) {
   const { wide } = useLayout();
 
   const empty = useMemo(() => corrSyms.map((_, r) => corrSyms.map((__, k) => (r === k ? 1 : null))), [corrSyms]);
-  const m = data.status === 'ready' ? data.matrix : empty;
+  const m = hasMatrix ? data.matrix : empty;
   const [i, j] = sel; const v = m[i][j]; const a = corrSyms[i]; const b = corrSyms[j];
   const take = !Number.isFinite(v) ? 'Not enough shared price history for these two over this period.'
     : TAKEAWAYS[`${a}|${b}`] || TAKEAWAYS[`${b}|${a}`] || `${strength(v)} ${v >= 0 ? 'positive' : 'negative'} relationship over ${LABELS[period]}. ${Math.abs(v) >= 0.6 ? 'Holding both in the same direction concentrates risk.' : 'Treat as mostly independent positions.'}`;
 
-  const lo = parseNum(loIn); const hi = parseNum(hiIn);
+  // Typing 60 in either box means the same thing: green at 60% and above, red at -60% and below.
+  // (Typing -60 or 60 in the red box gives the same result.)
+  const loRaw = parseNum(loIn); const hiRaw = parseNum(hiIn);
+  const lo = loRaw == null ? null : -Math.abs(loRaw);
+  const hi = hiRaw == null ? null : Math.abs(hiRaw);
   const filterActive = lo != null || hi != null;
   // Compare on the one-decimal percent the table shows.
   const p1 = (val) => Math.round(val * 1000) / 10;
-  const isLow = (val) => Number.isFinite(val) && lo != null && p1(val) < lo;
-  const isHigh = (val) => Number.isFinite(val) && hi != null && p1(val) > hi;
+  const isLow = (val) => Number.isFinite(val) && lo != null && p1(val) <= lo;
+  const isHigh = (val) => Number.isFinite(val) && hi != null && p1(val) >= hi;
 
   const colIdx = [...cols].sort((x, y) => x - y);
   const rowIdx = [...rows].sort((x, y) => x - y);
@@ -215,9 +228,9 @@ export default function CorrelationScreen({ go }) {
                 <Text numberOfLines={1} style={{ color: focus === r ? c.white : c.text, fontSize: 11, fontWeight: '700' }}>{corrSyms[r]}</Text>
               </Pressable>
               {colIdx.map((k) => {
-                const val = m[r][k]; const diag = r === k;
+                const val = m[r][k];
                 const on = (r === i && k === j) || (r === j && k === i);
-                const bg = diag && !filterActive ? 'transparent' : isHigh(val) ? GREEN_BG : isLow(val) ? RED_BG : 'transparent';
+                const bg = isHigh(val) ? GREEN_BG : isLow(val) ? RED_BG : 'transparent';
                 return (
                   <Pressable key={k} onPress={() => pick(r, k)} accessibilityLabel={`${corrSyms[r]} and ${corrSyms[k]}, ${pct1(val)}`}
                     style={{ width: CELL, height: ROW_H, alignItems: 'center', justifyContent: 'center', backgroundColor: bg, borderWidth: on ? 2 : 0, borderColor: c.white }}>
@@ -324,12 +337,12 @@ export default function CorrelationScreen({ go }) {
       {filterPanel}
       {data.status === 'ready' && !(data.available || []).some(Boolean) ? (
         <Card style={{ marginBottom: 16 }}>
-          <T v="small" muted>Price history is not available right now, so correlations can't be worked out. They fill in automatically once the market data feed answers.</T>
+          <T v="small" muted>Price history is not available right now, so correlations can't be worked out.{data.lastError ? ` Last problem: ${data.lastError}` : ''}</T>
         </Card>
       ) : null}
       {data.status !== 'ready' ? (
         <Card style={{ marginBottom: 16 }}>
-          <T v="small" muted>{data.status === 'building' ? `Working out ${LABELS[period]} correlations from live prices… ${data.progress || 0}%. The first time takes a few minutes; after that it is cached.` : data.status === 'error' ? data.error : data.status === 'off' ? 'Correlations need the backend.' : 'Loading…'}</T>
+          <T v="small" muted>{data.status === 'building' ? `Working out ${LABELS[period]} correlations from live prices… ${data.progress || 0}%${data.total ? ` (${data.loaded || 0} of ${data.total} markets loaded)` : ''}${data.lastError ? `. Last problem: ${data.lastError}` : ''}` : data.status === 'error' ? data.error : data.status === 'off' ? 'Correlations need the backend.' : 'Loading…'}</T>
         </Card>
       ) : null}
       {tablePanel}

@@ -28,13 +28,15 @@ function Stepper({ label, detail, value, unit, step, min, max, onChange }) {
   );
 }
 
-/** A titled group inside a settings section. Groups are separated by a line. */
+/** A titled group inside a settings section. Each group is its own box, so it is clear which options belong together. */
 function Sub({ title, note, first, children }) {
   return (
-    <View style={[{ gap: 4 }, !first && { marginTop: 16, paddingTop: 16, borderTopWidth: 1, borderTopColor: c.border }]}>
-      <T v="label" muted style={{ letterSpacing: 0.6 }}>{title.toUpperCase()}</T>
-      {note ? <T v="caption" muted>{note}</T> : null}
-      {children}
+    <View style={{ marginTop: first ? 0 : 14, borderRadius: 14, borderWidth: 1, borderColor: c.border, backgroundColor: c.elevated, overflow: 'hidden' }}>
+      <View style={{ paddingHorizontal: 14, paddingVertical: 10, backgroundColor: c.elevated2, borderBottomWidth: 1, borderBottomColor: c.border }}>
+        <T v="label" style={{ letterSpacing: 0.6 }}>{title.toUpperCase()}</T>
+        {note ? <T v="caption" muted style={{ marginTop: 2 }}>{note}</T> : null}
+      </View>
+      <View style={{ padding: 14, gap: 4 }}>{children}</View>
     </View>
   );
 }
@@ -110,6 +112,14 @@ const SECTIONS = [
   { key: 'Privacy & security', icon: 'lock' },
   { key: 'Help & support', icon: 'help-circle' },
   { key: 'About', icon: 'info' },
+];
+
+// How the phone list groups the sections.
+const GROUPS = [
+  ['You', ['Account', 'Subscription']],
+  ['Trading', ['Connections', 'Risk', 'AI mentor']],
+  ['App', ['Notifications', 'Privacy & security']],
+  ['Support', ['Help & support', 'About']],
 ];
 
 const INTENSITY = ['Light', 'Balanced', 'Strict'];
@@ -642,13 +652,21 @@ export default function SettingsScreen() {
             <Icon name="chevron-right" size={16} color={c.muted} />
           </Row>
         </Card>
-        <Card pad={0}>
-          {SECTIONS.map((x, i) => (
-            <Pressable key={x.key} onPress={() => setSec(x.key)} accessibilityRole="button" style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 56, paddingHorizontal: 16, borderTopWidth: i ? 1 : 0, borderTopColor: c.border }, pressed && { backgroundColor: c.elevated }]}>
-              <Icon name={x.icon} size={18} /><T v="h3" style={{ flex: 1, fontWeight: '500' }}>{x.key}</T><Icon name="chevron-right" size={16} color={c.muted} />
-            </Pressable>
-          ))}
-        </Card>
+        {GROUPS.map(([heading, keys]) => (
+          <View key={heading} style={{ marginBottom: 16 }}>
+            <T v="label" muted style={{ letterSpacing: 0.6, marginBottom: 6, marginLeft: 4 }}>{heading.toUpperCase()}</T>
+            <Card pad={0}>
+              {keys.map((k, i) => {
+                const x = SECTIONS.find((q) => q.key === k);
+                return (
+                  <Pressable key={x.key} onPress={() => setSec(x.key)} accessibilityRole="button" style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 56, paddingHorizontal: 16, borderTopWidth: i ? 1 : 0, borderTopColor: c.border }, pressed && { opacity: 0.6 }]}>
+                    <Icon name={x.icon} size={18} /><T v="h3" style={{ flex: 1, fontWeight: '500' }}>{x.key}</T><Icon name="chevron-right" size={16} color={c.muted} />
+                  </Pressable>
+                );
+              })}
+            </Card>
+          </View>
+        ))}
         {deleteSheet}
       </Screen>
     );

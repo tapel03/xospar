@@ -168,7 +168,7 @@ export function useCorrelation(period = '30D') {
     const load = () => marketsApi.correlation(period).then((r) => {
       if (!live) return;
       setState(r);
-      if (r.status === 'building' && tries++ < 60) timer = setTimeout(load, 5000);
+      if (r.status === 'building' && tries++ < 240) timer = setTimeout(load, 5000);
     }).catch((err) => { if (live) setState({ status: 'error', error: friendlyError(err) }); });
     load();
     return () => { live = false; clearTimeout(timer); };

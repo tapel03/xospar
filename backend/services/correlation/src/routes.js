@@ -25,10 +25,19 @@ export function createCorrelationSource({ providers, logger, gapMs = 8000 }) {
   const results = new Map();   // period -> { at, body }
   const jobs = new Map();      // period -> { done, total }
 
+  // Twelve Data's free plan allows 8 credits a minute, and live prices use most of them. Wait for a free credit
+  // instead of firing into a refusal (a refused fetch used to be saved as a blank for hours).
+  async function waitForCredit() {
+    const td = providers?.twelvedata;
+    if (!td?.enabled || typeof td.snapshotBudget !== 'function') return;
+    for (let k = 0; k < 120 && td.snapshotBudget() < 1; k += 1) await new Promise((ok) => setTimeout(ok, 2000));
+  }
+
   async function series(sym, range) {
     const key = `${sym}|${range}`;
     const hit = candleCache.get(key);
     if (hit) return { candles: hit.candles, fetched: false };
+    await waitForCredit();
     const res = await loadCandles({ providers, sym, range, logger });
     if (res.status === 'ready') candleCache.set(key, res, Math.max(candleTtlSeconds(range), 3600));
     return { candles: res.candles, fetched: res.status !== 'unsupported' };   // 'unsupported' = no provider was asked
@@ -36,25 +45,32 @@ export function createCorrelationSource({ providers, logger, gapMs = 8000 }) {
 
   async function build(period) {
     const [range, keep] = PERIODS[period];
-    const job = { done: 0, total: CORR_SYMBOLS.length };
+    const job = { done: 0, total: CORR_SYMBOLS.length, partial: null };
     jobs.set(period, job);
     const list = [];
+    let failed = 0;
+    const symbols = CORR_SYMBOLS.map(([s]) => s);
     try {
       for (const [, sym] of CORR_SYMBOLS) {
         let candles = [];
         try {
           const r = await series(sym, range);
           candles = r.candles.slice(-(keep + 1));
+          if (!candles.length && r.fetched) failed++;       // the provider was asked and gave nothing: try again soon
           if (r.fetched && gapMs) await new Promise((ok) => setTimeout(ok, gapMs));   // stay under the provider's credit limit
-        } catch (err) { logger?.warn?.(`correlation ${sym}: ${err.message}`); }
+        } catch (err) { failed++; logger?.warn?.(`correlation ${sym}: ${err.message}`); }
         list.push(candles);
         job.done++;
+        // Let the app draw what is known so far, instead of an empty table until all 30 have loaded.
+        job.partial = { symbols, available: [...list.map((c) => c.length > 8), ...Array(CORR_SYMBOLS.length - list.length).fill(false)], matrix: correlationMatrix([...list, ...Array(CORR_SYMBOLS.length - list.length).fill([])]) };
       }
       const matrix = correlationMatrix(list);
       const available = list.map((c) => c.length > 8);
-      // With no price data at all (no provider key, provider down) keep the empty answer for 5 minutes only.
-      const at = available.some(Boolean) ? Date.now() : Date.now() - RESULT_TTL[period] + 5 * 60_000;
-      results.set(period, { at, body: { status: 'ready', period, symbols: CORR_SYMBOLS.map(([s]) => s), available, matrix, updatedAt: Date.now() } });
+      // No data at all, or some markets failed: keep this answer only briefly, then build again. Markets that did
+      // load are cached, so the next build only asks for the missing ones.
+      const retrySoon = !available.some(Boolean) || failed > 0;
+      const at = retrySoon ? Date.now() - RESULT_TTL[period] + (available.some(Boolean) ? 90_000 : 5 * 60_000) : Date.now();
+      results.set(period, { at, body: { status: 'ready', period, symbols, available, matrix, updatedAt: Date.now() } });
     } finally { jobs.delete(period); }
   }
 
@@ -66,7 +82,7 @@ export function createCorrelationSource({ providers, logger, gapMs = 8000 }) {
       if (!fresh && !jobs.has(period)) build(period).catch((err) => logger?.warn?.(`correlation ${period}: ${err.message}`));
       if (cached) return { ...cached.body, refreshing: !fresh };
       const job = jobs.get(period);
-      return { status: 'building', period, progress: job ? Math.round((job.done / job.total) * 100) : 0 };
+      return { status: 'building', period, progress: job ? Math.round((job.done / job.total) * 100) : 0, ...(job?.partial || {}) };
     },
   };
 }

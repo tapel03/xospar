@@ -9,6 +9,7 @@ import { aiRoutes } from '../../services/ai-gateway/src/routes.js';
 import { iconsRoutes } from '../../services/icons/src/routes.js';
 import { calendarRoutes } from '../../services/calendar/src/routes.js';
 import { usersRoutes } from '../../services/users/src/routes.js';
+import { createCorrelationSource, correlationRoutes } from '../../services/correlation/src/routes.js';
 
 export function registerRoutes(app, ctx) {
   const { config, providers, bus, ingestor, router, quota, newsSource, calendarSource, db, alertEngine, logger } = ctx;
@@ -42,6 +43,10 @@ export function registerRoutes(app, ctx) {
   });
 
   candlesRoutes(app, { providers, logger });
+  // The correlation matrix: built in the background from candles and cached. Must come before usersRoutes,
+  // whose parametric /v1/:coll route would otherwise answer "Unknown collection correlation".
+  const correlationSource = ctx.correlationSource || createCorrelationSource({ providers, logger, gapMs: config.correlationGapMs });
+  correlationRoutes(app, { correlationSource });
   newsRoutes(app, { newsSource });
   moodRoutes(app, { newsSource });
   aiRoutes(app, { router, quota, db, bus, providers, calendarSource, logger, config });

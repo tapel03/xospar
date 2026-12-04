@@ -41,6 +41,13 @@ function load(sym, range) {
   return p;
 }
 
+/** Same fetch the chart uses, for code that needs candles outside a component (the correlation fallback). */
+export const loadCandles = (sym, range) => {
+  const hit = memory.get(keyOf(sym, range));
+  if (hit && Date.now() - hit.at < FRESH_MS * 20) return Promise.resolve(hit.list);
+  return load(sym, range);
+};
+
 /**
  * Real candles for the asset detail chart, in the shape CandleChart already uses ({ i, o, h, l, c }).
  * Returns null until the backend (or the saved copy) has data; the chart shows a placeholder until then
