@@ -20,6 +20,8 @@ export async function loadCandles({ providers, sym, range, logger }) {
       if (route.provider === 'twelvedata') {
         const { interval, outputsize } = twelveParams(range);
         candles = await provider.fetchTimeSeries({ symbol: route.symbol, interval, outputsize });
+      } else if (route.provider === 'biquote') {
+        candles = await provider.fetchCandles({ symbol: route.symbol, range });     // [] for 1W and 1M: the next source answers
       } else if (route.provider === 'finnhub') {
         const { resolution, lookbackSeconds } = finnhubCryptoParams(range);
         candles = await provider.fetchCandles({ symbol: route.symbol, resolution, lookbackSeconds, kind: 'crypto' });

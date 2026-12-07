@@ -2,7 +2,10 @@
 import { ASSETS } from '../../../db/seeds/assets.js';
 
 const index = new Map();
-for (const a of ASSETS) if (a.quote) index.set(`${a.quote.provider}:${a.quote.symbol.toUpperCase()}`, a);
+for (const a of ASSETS) {
+  if (a.quote) index.set(`${a.quote.provider}:${a.quote.symbol.toUpperCase()}`, a);
+  if (a.quoteFallback) index.set(`${a.quoteFallback.provider}:${a.quoteFallback.symbol.toUpperCase()}`, a);   // the backup provider's name for the same asset
+}
 
 export const assetForProviderSymbol = (provider, providerSymbol) => index.get(`${provider}:${String(providerSymbol).toUpperCase()}`) || null;
 

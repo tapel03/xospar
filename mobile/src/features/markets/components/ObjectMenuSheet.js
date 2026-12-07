@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { View, Pressable, Text } from 'react-native';
-import { colors as c } from '../../../theme/tokens';
-import { Icon, Row, Sheet, Button, T, Chip } from '../../../components/ui';
+import { Icon } from '../../../components/ui';
+import { WhiteSheet, W, WText, WLabel, WButton, WChip } from '../../../components/sheet/WhiteSheet';
 import ToolIcon from './ToolIcon';
 
 /** One line in the menu: icon, words, and an arrow when it opens another list. */
@@ -12,15 +12,15 @@ function Item({ icon, label, sub, onPress, arrow, danger, on, disabled }) {
       disabled={disabled}
       accessibilityRole="button"
       accessibilityLabel={label}
-      style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 52, paddingHorizontal: 4, borderTopWidth: 1, borderTopColor: c.border, opacity: disabled ? 0.35 : pressed ? 0.6 : 1 }]}
+      style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 52, paddingHorizontal: 4, borderTopWidth: 1, borderTopColor: W.line, opacity: disabled ? 0.35 : pressed ? 0.6 : 1 }]}
     >
-      <View style={{ width: 28, alignItems: 'center' }}>{icon ? <Icon name={icon} size={19} color={danger ? c.red : c.text} /> : null}</View>
+      <View style={{ width: 28, alignItems: 'center' }}>{icon ? <Icon name={icon} size={19} color={danger ? W.red : W.ink} /> : null}</View>
       <View style={{ flex: 1 }}>
-        <Text style={{ color: danger ? c.red : c.text, fontSize: 16, fontWeight: '500' }}>{label}</Text>
-        {sub ? <T v="caption" muted>{sub}</T> : null}
+        <Text style={{ color: danger ? W.red : W.ink, fontSize: 15, fontWeight: '600' }}>{label}</Text>
+        {sub ? <WText size={12} muted>{sub}</WText> : null}
       </View>
-      {on ? <Icon name="check" size={18} color={c.blue} /> : null}
-      {arrow ? <Icon name="chevron-right" size={18} color={c.muted} /> : null}
+      {on ? <Icon name="check" size={18} color={W.ink} /> : null}
+      {arrow ? <Icon name="chevron-right" size={18} color={W.muted} /> : null}
     </Pressable>
   );
 }
@@ -51,14 +51,14 @@ export default function ObjectMenuSheet({
   const stay = (fn) => () => fn();
 
   const footer = v !== 'root' ? (
-    <Row style={{ justifyContent: 'space-between' }}>
-      {shape ? <Button variant="ghost" icon="chevron-left" label="Back" onPress={() => setView('root')} /> : <View />}
-      <Button variant="secondary" label="Close" onPress={onClose} />
-    </Row>
+    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+      {shape ? <WButton variant="ghost" label="Back" onPress={() => setView('root')} /> : <View />}
+      <WButton label="Close" onPress={onClose} />
+    </View>
   ) : null;
 
   return (
-    <Sheet visible={visible} onClose={onClose} title={titles[v]} footer={footer}>
+    <WhiteSheet visible={visible} onClose={onClose} title={titles[v]} footer={footer}>
       {v === 'root' ? (
         <View>
           <Item icon="grid" label="Template" arrow onPress={() => setView('template')} />
@@ -92,36 +92,36 @@ export default function ObjectMenuSheet({
 
       {v === 'vis' ? (
         <View style={{ gap: 8 }}>
-          <T v="label">Show this drawing on</T>
-          <Row style={{ flexWrap: 'wrap' }} gap={6}>
-            {tfs.map((x) => <Chip key={x} label={x} on={!hiddenTfs.includes(x)} onPress={() => toggleTf(x)} />)}
-          </Row>
-          <T v="caption" muted>Turn an interval off to hide the drawing there. It stays saved and comes back on the intervals that are on.</T>
+          <WLabel>Show this drawing on</WLabel>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {tfs.map((x) => <WChip key={x} label={x} on={!hiddenTfs.includes(x)} onPress={() => toggleTf(x)} />)}
+          </View>
+          <WText size={12} muted>Turn an interval off to hide the drawing there. It stays saved and comes back on the intervals that are on.</WText>
         </View>
       ) : null}
 
       {v === 'tree' ? (
         shapes.length === 0 ? (
-          <T v="small" muted>Nothing drawn yet. Pick a tool on the left and draw on the chart.</T>
+          <WText size={13} muted>Nothing drawn yet. Pick a tool on the left and draw on the chart.</WText>
         ) : (
           <View>
             {[...shapes].reverse().map((s) => (
-              <View key={s.id} style={{ flexDirection: 'row', alignItems: 'center', borderTopWidth: 1, borderTopColor: c.border, opacity: s.hidden ? 0.5 : 1 }}>
+              <View key={s.id} style={{ flexDirection: 'row', alignItems: 'center', borderTopWidth: 1, borderTopColor: W.line, opacity: s.hidden ? 0.5 : 1 }}>
                 <Pressable onPress={() => { onClose(); onSelect(s.id); }} accessibilityRole="button" accessibilityLabel={`Select ${name(s)}`} style={({ pressed }) => [{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 52 }, pressed && { opacity: 0.6 }]}>
-                  <View style={{ width: 28, alignItems: 'center' }}><ToolIcon id={s.kind} size={18} color={c.text} /></View>
-                  <T style={{ flex: 1, fontSize: 15 }} numberOfLines={1}>{name(s)}{s.locked ? '  🔒' : ''}</T>
+                  <View style={{ width: 28, alignItems: 'center' }}><ToolIcon id={s.kind} size={18} color={W.ink} /></View>
+                  <WText size={15} style={{ flex: 1 }} numberOfLines={1}>{name(s)}{s.locked ? '  🔒' : ''}</WText>
                 </Pressable>
                 <Pressable onPress={stay(() => onEdit(s.id, { hidden: !s.hidden }))} hitSlop={6} accessibilityLabel={s.hidden ? `Show ${name(s)}` : `Hide ${name(s)}`} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
-                  <Icon name={s.hidden ? 'eye-off' : 'eye'} size={17} color={c.muted} />
+                  <Icon name={s.hidden ? 'eye-off' : 'eye'} size={17} color={W.muted} />
                 </Pressable>
                 <Pressable onPress={stay(() => onRemove(s.id))} hitSlop={6} accessibilityLabel={`Remove ${name(s)}`} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
-                  <Icon name="trash-2" size={17} color={c.red} />
+                  <Icon name="trash-2" size={17} color={W.red} />
                 </Pressable>
               </View>
             ))}
           </View>
         )
       ) : null}
-    </Sheet>
+    </WhiteSheet>
   );
 }

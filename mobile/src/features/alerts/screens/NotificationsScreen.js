@@ -1,10 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Animated, PanResponder } from 'react-native';
 import { colors as c } from '../../../theme/tokens';
 import { Frame } from '../../../navigation/Frame';
 import { Screen, PageTitle, T, Card, Row, Icon, Empty, Button } from '../../../components/ui';
 import KeepDeletedPicker from '../components/KeepDeletedPicker';
 import { useStore, daysLeft } from '../../../app/store';
+import { stopSound } from '../../../services/alertSound';
 
 const AMBER = '#F5B54A';
 // Colours are read when used, so they follow the light/dark theme.
@@ -106,6 +107,7 @@ function Item({ n, onDismiss, onGo }) {
 
 export default function NotificationsScreen({ navigation }) {
   const { notifications, dismissNotification, deletedNotifications, restoreNotification, purgeNotification, keepDays } = useStore();
+  useEffect(() => { stopSound(); }, []); // opening the list means you have seen it
 
   const groups = useMemo(() => {
     const g = {};

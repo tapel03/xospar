@@ -10,6 +10,7 @@ import RichText from '../components/RichText';
 import ActionCards, { strategyFromDraft, findStrategy } from '../components/ActionCards';
 import ImageViewer from '../components/ImageViewer';
 import MessageActions from '../components/MessageActions';
+import * as Clipboard from 'expo-clipboard';
 import Composer, { FileChip } from '../components/Composer';
 import { useStore } from '../../../app/store';
 import { aiApi } from '../aiApi';
@@ -196,6 +197,15 @@ export default function MentorScreen({ params }) {
         addFiles([{ id: `${Date.now()}`, kind: 'image', uri: a.uri, name: a.fileName || 'Camera photo.jpg', size: a.fileSize, mime: a.mimeType || 'image/jpeg' }]);
       }
     } catch (e) { flash('Could not open the camera.'); }
+  };
+  // A picture copied to the clipboard (a screenshot, say). Android cannot paste pictures into the text box, so the
+  // clipboard button in the box does it.
+  const pasteImage = async () => {
+    try {
+      const img = await Clipboard.getImageAsync({ format: 'jpeg', jpegQuality: 0.7 });
+      if (!img || !img.data) { flash('No picture on the clipboard.'); return; }
+      addFiles([{ id: `${Date.now()}`, kind: 'image', uri: img.data, name: 'Pasted image.jpg', mime: 'image/jpeg' }]);
+    } catch (e) { flash('Could not paste the picture.'); }
   };
   const pickFile = async () => {
     try {
@@ -419,6 +429,7 @@ export default function MentorScreen({ params }) {
         onPickPhoto={pickPhoto}
         onTakePhoto={takePhoto}
         onPickFile={pickFile}
+        onPasteImage={pasteImage}
         onDropFiles={dropFiles}
         onOpenFile={(f) => openPhoto(files, f)}
         onGrow={() => toEnd(0)}
@@ -491,14 +502,11 @@ export default function MentorScreen({ params }) {
             ) : (
             <Row gap={8} style={{ alignItems: 'flex-end' }}>
               {m.text ? (
-                <View style={{ flexShrink: 1, backgroundColor: c.elevated2, borderWidth: 1, borderColor: c.borderStrong, borderRadius: 16, borderBottomRightRadius: 4, paddingHorizontal: 14, paddingVertical: 10 }}>
+                <View style={{ flexShrink: 1, backgroundColor: c.elevated2, borderWidth: 1, borderColor: c.border, borderRadius: 20, borderBottomRightRadius: 6, paddingHorizontal: 16, paddingVertical: 12 }}>
                   {m.quote ? <T v="caption" muted numberOfLines={2} style={{ borderLeftWidth: 2, borderLeftColor: c.faint, paddingLeft: 8, marginBottom: 6 }}>{m.quote}</T> : null}
-                  <T style={{ color: c.text }}>{m.text}</T>
+                  <T style={{ color: c.text, lineHeight: 22 }}>{m.text}</T>
                 </View>
               ) : null}
-              <View style={{ width: 26, height: 26, borderRadius: 13, backgroundColor: c.elevated2, borderWidth: 1, borderColor: c.borderStrong, alignItems: 'center', justifyContent: 'center' }}>
-                <Text style={{ color: c.text, fontSize: 11, fontWeight: '800' }}>{(name || 'Y')[0].toUpperCase()}</Text>
-              </View>
             </Row>
             )}
             {m.at ? <T v="caption" muted>{m.at}{m.edited ? ' · edited' : ''}</T> : null}
@@ -586,33 +594,35 @@ export default function MentorScreen({ params }) {
         visible={historyOpen}
         onClose={() => setHistoryOpen(false)}
         title="Chat history"
-        footer={(
-          <Row style={{ justifyContent: 'space-between' }}>
-            {chats.length ? <Button variant="ghost" icon="trash-2" label="Delete all" onPress={deleteAll} /> : <View />}
-            <Row gap={8}>
-              {chatting && mode === 'Chat'
-                ? <Button variant="ghost" icon="x" label="Close chat" onPress={() => { newChat(); setHistoryOpen(false); }} />
-                : null}
-              <Button icon="plus" label="New chat" onPress={() => { newChat(); setHistoryOpen(false); }} />
-            </Row>
-          </Row>
-        )}
+        footer={<Button icon="plus" label="New chat" onPress={() => { newChat(); setHistoryOpen(false); }} style={{ alignSelf: 'stretch' }} />}
       >
         {chats.length === 0 ? (
           <T v="small" muted>No saved chats yet. Your conversations with the mentor are saved here automatically.</T>
         ) : (
-          <View style={{ gap: 8 }}>
+          <View style={{ gap: 10 }}>
+            <Row style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <T v="caption" muted>{chats.length} saved chat{chats.length === 1 ? '' : 's'}</T>
+              <Pressable onPress={deleteAll} hitSlop={8} accessibilityRole="button" accessibilityLabel="Delete all chats">
+                <T v="caption" style={{ color: c.red, fontWeight: '700' }}>Delete all</T>
+              </Pressable>
+            </Row>
             {chats.map((ch) => {
               const on = ch.id === activeChatId;
               const asked = ch.msgs.filter((m) => m.role === 'user').length;
               return (
-                <Row key={ch.id} gap={8} style={{ borderRadius: 14, borderWidth: on ? 1.5 : 1, borderColor: on ? c.green : c.border, backgroundColor: c.elevated, paddingLeft: 14, minHeight: 60 }}>
-                  <Pressable onPress={() => openChat(ch.id)} style={{ flex: 1, paddingVertical: 10 }} accessibilityLabel={`Open chat: ${ch.title}`}>
-                    <T v="h3" numberOfLines={1}>{ch.title}</T>
-                    <T v="caption" muted>{ch.updated} · {asked} question{asked === 1 ? '' : 's'}{on ? ' · open now' : ''}</T>
+                <Row key={ch.id} gap={4} style={{ alignItems: 'center', borderRadius: 16, backgroundColor: on ? `${c.green}14` : c.elevated, paddingLeft: 12, minHeight: 64 }}>
+                  <Pressable onPress={() => openChat(ch.id)} style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 }} accessibilityRole="button" accessibilityLabel={`Open chat: ${ch.title}`}>
+                    <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: on ? `${c.green}26` : c.elevated2, alignItems: 'center', justifyContent: 'center' }}>
+                      <Icon name="message-square" size={17} color={on ? c.green : c.muted} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <T v="h3" numberOfLines={1}>{ch.title}</T>
+                      <T v="caption" muted numberOfLines={1}>{ch.updated} · {asked} question{asked === 1 ? '' : 's'}</T>
+                    </View>
+                    {on ? <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 10, backgroundColor: `${c.green}26` }}><T v="caption" style={{ color: c.green, fontWeight: '700' }}>Open</T></View> : null}
                   </Pressable>
-                  <Pressable onPress={() => deleteChat(ch)} hitSlop={8} accessibilityLabel={`Delete chat: ${ch.title}`} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
-                    <Icon name="trash-2" size={16} color={c.red} />
+                  <Pressable onPress={() => deleteChat(ch)} hitSlop={6} accessibilityRole="button" accessibilityLabel={`Delete chat: ${ch.title}`} style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+                    <Icon name="trash-2" size={16} color={c.muted} />
                   </Pressable>
                 </Row>
               );

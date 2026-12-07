@@ -6,6 +6,7 @@
 import { loadCandles } from '../../candles/src/routes.js';
 import { candleCache, candleTtlSeconds } from '../../candles/src/cache.js';
 import { correlationMatrix } from './compute.js';
+import { getAsset } from '../../../db/seeds/assets.js';
 
 // Screen label -> app symbol. JPY index has no data source, so it is not offered.
 export const CORR_SYMBOLS = [
@@ -37,10 +38,13 @@ export function createCorrelationSource({ providers, logger, gapMs = 8000 }) {
     const key = `${sym}|${range}`;
     const hit = candleCache.get(key);
     if (hit) return { candles: hit.candles, fetched: false };
-    await waitForCredit();
+    // Biquote (1m to 1D) has no credit limit. Only Twelve Data (weekly, or as the backup) has to be waited for.
+    const first = getAsset(sym)?.candles?.[0]?.provider;
+    if (first === 'twelvedata' || range === '1W' || range === '1M') await waitForCredit();
     const res = await loadCandles({ providers, sym, range, logger });
     if (res.status === 'ready') candleCache.set(key, res, Math.max(candleTtlSeconds(range), 3600));
-    return { candles: res.candles, fetched: res.status !== 'unsupported' };   // 'unsupported' = no provider was asked
+    // 'unsupported' = no provider was asked. `slow` = Twelve Data answered, so the next request must keep its distance.
+    return { candles: res.candles, fetched: res.status !== 'unsupported', slow: res.source === 'twelvedata' };
   }
 
   async function build(period) {
@@ -57,7 +61,7 @@ export function createCorrelationSource({ providers, logger, gapMs = 8000 }) {
           const r = await series(sym, range);
           candles = r.candles.slice(-(keep + 1));
           if (!candles.length && r.fetched) failed++;       // the provider was asked and gave nothing: try again soon
-          if (r.fetched && gapMs) await new Promise((ok) => setTimeout(ok, gapMs));   // stay under the provider's credit limit
+          if (r.fetched && r.slow && gapMs) await new Promise((ok) => setTimeout(ok, gapMs));   // stay under Twelve Data's credit limit (Biquote needs no pause)
         } catch (err) { failed++; logger?.warn?.(`correlation ${sym}: ${err.message}`); }
         list.push(candles);
         job.done++;

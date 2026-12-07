@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Pressable, ScrollView, Modal, Text, BackHandler, PanResponder } from 'react-native';
+import { View, Pressable, ScrollView, Modal, Text, TextInput, KeyboardAvoidingView, BackHandler, PanResponder, StatusBar } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors as c } from '../../../theme/tokens';
@@ -15,6 +15,8 @@ import ShapeStyleBar from '../components/ShapeStyleBar';
 import ShapeSettingsSheet from '../components/ShapeSettingsSheet';
 import DrawingRail from '../components/DrawingRail';
 import ObjectMenuSheet from '../components/ObjectMenuSheet';
+import PositionSheet from '../../../components/sheet/PositionSheet';
+import { WhiteSheet, WConfirmOverlay, W, WText, WField, WButton, WChip, WSegmented, WPanel } from '../../../components/sheet/WhiteSheet';
 import { TOOL_GROUPS, ALL_TOOLS, toolLabel, DEFAULT_FAVS, STYLE_KEYS } from '../data/drawingTools';
 import { T, Card, Row, Segmented, Delta, Icon, Button, AITag, CheckRow, Disclaimer, Chip, Bar, Sheet, Field, Stat, signed, useLayout } from '../../../components/ui';
 import { KV } from '../../../components/domain';
@@ -23,7 +25,7 @@ import { AIBrief, MyEdge, Correlations, Sentiment, eventMarkers } from '../compo
 import { currenciesOf } from '../../strategy/tradeChecks';
 import { useMarketNews } from '../../news/hooks/useMarketNews';
 import { useEconomicCalendar } from '../../calendar/hooks/useEconomicCalendar';
-import { vpu, sizeDec, sizeUnit, usd, positionMoney, riskBaseOf } from '../../trading/risk';
+import { vpu, sizeDec, sizeUnit, usd, positionMoney, riskBaseOf, lotSpec, normalizeVolume, marginRequired, amountAt } from '../../trading/risk';
 import { useStore } from '../../../app/store';
 import { useLiveAnalysis } from '../hooks/useLiveAnalysis';
 import { findEntrySignal } from '../analysis/entrySignal';
@@ -32,6 +34,19 @@ import AnalysisFloatingPanel from '../components/analysis/AnalysisFloatingPanel'
 import { setCurrentAnalysisContext, setLatestAnalysis } from '../analysisContext';
 
 const AMBER = '#F5B54A';
+// The "+" menu is always white (also in dark mode), so its colours are fixed here and do not follow the theme.
+const MENU_WHITE = '#FFFFFF';
+const MENU_INK = '#0B0B0F';
+const MENU_SOFT = '#F3F4F6';
+const MENU_LINE = '#E5E7EB';
+const MENU_MUTED = '#6B7280';
+
+// The asset that is open right now, kept in memory only (no settings, no API). The Markets screen can read it with
+// getLastOpenAsset() to take the user back into the same asset after a visit to another tab. Pressing Back clears it.
+let lastOpenAsset = null;
+export const getLastOpenAsset = () => lastOpenAsset;
+export const clearLastOpenAsset = () => { lastOpenAsset = null; };
+
 // '1m' is one minute, '1M' is one month.
 const TFS = ['1m', '5m', '15m', '1H', '4H', '1D', '1W', '1M'];
 const CHART_TYPES = [['candles', 'Candles', 'bar-chart-2'], ['line', 'Line', 'trending-up']];
@@ -47,6 +62,11 @@ const MENU = [
   ['news', 'News & events', 'file-text', 'What could move this market'],
   ['corr', 'Correlations', 'hash', 'What moves with or against it'],
   ['sent', 'Market mood', 'thermometer', 'Risk-on or risk-off, from the news'],
+];
+// Tiles in the hub, by section: [key, label, icon]. 'alert' and 'settings' act straight away instead of opening a page.
+const HUB = [
+  ['AI & insights', [['analysis', 'AI analysis', 'activity'], ['brief', 'AI brief', 'cpu'], ['edge', 'My edge', 'layers'], ['news', 'News', 'file-text'], ['corr', 'Correlations', 'hash'], ['sent', 'Market mood', 'thermometer']]],
+  ['Chart', [['alert', 'Alert', 'bell'], ['settings', 'Settings', 'settings']]],
 ];
 // Menu cards drawn inverted (white in dark mode, dark in light mode), like the Overview page.
 const INVERTED = ['edge', 'trade'];
@@ -283,7 +303,7 @@ function ScrubBtn({ text, label, chevron, grow = 1, first, options, value, onSel
       const dist = Math.abs(off);
       if (dist > half + 0.6) continue;
       const opacity = Math.max(0, 1 - dist * 0.3) * Math.min(1, (half + 0.6 - dist) / 0.6);
-      rows.push({ opt: options[mod(centre + k, n)], off, opacity, sel: k === 0 });
+      rows.push({ k, opt: options[mod(centre + k, n)], off, opacity, sel: k === 0 });
     }
   }
   return (
@@ -300,8 +320,8 @@ function ScrubBtn({ text, label, chevron, grow = 1, first, options, value, onSel
       {chevron ? <Icon name="chevron-down" size={13} color={c.muted} /> : null}
       {on ? (
         <View pointerEvents="none" style={{ position: 'absolute', bottom: 56, left: first ? 0 : (bw - cardW) / 2, width: cardW, height: cardH, borderRadius: 14, backgroundColor: c.btn, overflow: 'hidden', opacity: 0.96 }}>
-          {rows.map(({ opt, off, opacity, sel }) => (
-            <View key={String(opt)} style={{ position: 'absolute', left: 0, right: 0, top: cardH / 2 - ROW_H / 2 + off * ROW_H, height: ROW_H, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, opacity }}>
+          {rows.map(({ k, opt, off, opacity, sel }) => (
+            <View key={`row${k}`} style={{ position: 'absolute', left: 0, right: 0, top: cardH / 2 - ROW_H / 2 + off * ROW_H, height: ROW_H, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, opacity }}>
               {withIcon ? <WheelIcon sym={String(opt)} /> : null}
               <Text numberOfLines={1} style={{ color: c.btnText, fontSize: sel ? 16 : 14, fontWeight: sel ? '800' : '500' }}>{String(opt)}</Text>
             </View>
@@ -312,31 +332,101 @@ function ScrubBtn({ text, label, chevron, grow = 1, first, options, value, onSel
   );
 }
 
+/** Order types, MT5 style: direction is part of the type, except Market where the Sell / Buy buttons pick it. */
+const TICKET_TABS = [
+  { key: 'Market', label: 'Market', order: 'Market', dir: null },
+  { key: 'Buy Limit', label: 'Buy Limit', order: 'Limit', dir: 'Long' },
+  { key: 'Sell Limit', label: 'Sell Limit', order: 'Limit', dir: 'Short' },
+  { key: 'Buy Stop', label: 'Buy Stop', order: 'Stop', dir: 'Long' },
+  { key: 'Sell Stop', label: 'Sell Stop', order: 'Stop', dir: 'Short' },
+  { key: 'Buy Stop Limit', label: 'Buy Stop Limit', order: 'Stop limit', dir: 'Long' },
+  { key: 'Sell Stop Limit', label: 'Sell Stop Limit', order: 'Stop limit', dir: 'Short' },
+];
+// The ticket is always white, like a trading platform's order ticket, in dark mode too.
+const TK = { bg: '#F7F7F8', field: '#FFFFFF', line: '#E4E4E8', ink: '#1B1B1F', muted: '#7C7C84', blue: '#1E7BE6', red: '#D93025', green: '#168A4A' };
+const toNum = (v) => { const n = parseFloat(String(v == null ? '' : v).replace(',', '.')); return Number.isFinite(n) ? n : null; };
+
+/** One row of the ticket: label on the left, the value you type on the right, a small up / down stepper at the end. */
+function TicketField({ label, value, onChange, onStep, unit, placeholder, tint }) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 46, borderRadius: 10, borderWidth: 1, borderColor: TK.line, backgroundColor: TK.field, paddingLeft: 12 }}>
+      {tint ? <View style={{ width: 4, height: 18, borderRadius: 2, backgroundColor: tint, marginRight: 10 }} /> : null}
+      <Text style={{ color: TK.ink, fontSize: 13.5, fontWeight: '500', flex: 1 }} numberOfLines={1}>{label}</Text>
+      <TextInput
+        value={value}
+        onChangeText={onChange}
+        placeholder={placeholder}
+        placeholderTextColor="#A8A8B0"
+        keyboardType="decimal-pad"
+        selectTextOnFocus
+        accessibilityLabel={label}
+        style={{ minWidth: 80, textAlign: 'right', color: TK.ink, fontSize: 14, fontWeight: '600', paddingVertical: 6 }}
+      />
+      {unit ? <Text style={{ color: TK.muted, fontSize: 12, marginLeft: 6 }}>{unit}</Text> : null}
+      <View style={{ width: 40, alignItems: 'center', justifyContent: 'center' }}>
+        <Pressable onPress={() => onStep(1)} hitSlop={6} accessibilityRole="button" accessibilityLabel={`${label} up`} style={{ height: 20, width: 32, alignItems: 'center', justifyContent: 'center' }}>
+          <Icon name="chevron-up" size={14} color={TK.muted} />
+        </Pressable>
+        <Pressable onPress={() => onStep(-1)} hitSlop={6} accessibilityRole="button" accessibilityLabel={`${label} down`} style={{ height: 20, width: 32, alignItems: 'center', justifyContent: 'center' }}>
+          <Icon name="chevron-down" size={14} color={TK.muted} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+const HUE = { analysis: '#4C8DFF', brief: '#A78BFA', edge: '#2EBD85', news: '#F5A524', corr: '#38BDF8', sent: '#F6677D' };
+
 /**
- * A drawing tool as a card in the Drawings sheet. Tap the card to use the tool, tap the star to pin it to
- * (or remove it from) the chart's tool rail. The tool in use is filled solid.
+ * One line in the "+" menu: the icon sits on the LEFT in a coloured tile, then the title and one line about it,
+ * then a chevron. One per line, full width, so the icons line up down the left edge. Always light, because the menu is white.
+ */
+function HubRow({ icon, title, hint, on, first, hue, onPress }) {
+  const tone = hue || (on ? '#2F6BFF' : MENU_INK);
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`${title}. ${hint}`}
+      style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 68, paddingHorizontal: 14, paddingVertical: 10, borderTopWidth: first ? 0 : 1, borderTopColor: MENU_LINE }, pressed && { backgroundColor: '#E9EBEF' }]}
+    >
+      <View style={{ width: 42, height: 42, borderRadius: 13, backgroundColor: hue ? `${hue}26` : MENU_WHITE, borderWidth: hue ? 0 : 1, borderColor: MENU_LINE, alignItems: 'center', justifyContent: 'center' }}>
+        <Icon name={icon} size={20} color={tone} />
+      </View>
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <Text numberOfLines={1} style={{ color: MENU_INK, fontSize: 15, fontWeight: '700' }}>{title}</Text>
+        <Text numberOfLines={2} style={{ color: on ? '#2F6BFF' : MENU_MUTED, fontSize: 12.5, lineHeight: 16 }}>{hint}</Text>
+      </View>
+      <Icon name="chevron-right" size={18} color="#9CA3AF" />
+    </Pressable>
+  );
+}
+
+/**
+ * A drawing tool as a row in the Drawings sheet: one tool per line, full width. Tap to use it, tap the star to pin it
+ * to (or remove it from) the chart's tool rail. The tool in use is filled solid.
  */
 function ToolCard({ label, icon, on, fav, onPick, onFav }) {
-  const fg = on ? c.btnText : c.text;
+  const fg = on ? '#FFFFFF' : W.ink;
   return (
     <Pressable
       onPress={onPick}
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={{ selected: !!on }}
-      style={({ pressed }) => [{ width: '31.5%', minHeight: 96, borderRadius: 14, paddingHorizontal: 6, paddingVertical: 12, alignItems: 'center', justifyContent: 'center', gap: 8, backgroundColor: on ? c.btn : c.elevated }, pressed && { opacity: 0.7 }]}
+      style={({ pressed }) => [{ width: '100%', height: 50, borderRadius: 12, paddingLeft: 14, paddingRight: 6, flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: on ? W.ink : W.bg, borderWidth: 1, borderColor: on ? W.ink : W.line }, pressed && { opacity: 0.7 }]}
     >
-      <Icon name={icon} size={24} color={fg} />
-      <Text numberOfLines={2} style={{ color: fg, fontSize: 13, textAlign: 'center', fontWeight: on ? '700' : '500' }}>{label}</Text>
+      <Icon name={icon} size={18} color={fg} />
+      <Text numberOfLines={1} style={{ flex: 1, color: fg, fontSize: 14, fontWeight: on ? '700' : '500' }}>{label}</Text>
       <Pressable
         onPress={onFav}
-        hitSlop={8}
+        hitSlop={6}
         accessibilityRole="button"
         accessibilityLabel={fav ? `Remove ${label} from favorites` : `Add ${label} to favorites`}
         accessibilityState={{ selected: fav }}
-        style={{ position: 'absolute', top: 4, right: 7 }}
+        style={{ width: 40, height: 44, alignItems: 'center', justifyContent: 'center' }}
       >
-        <Text style={{ color: fav ? AMBER : on ? c.btnText : c.muted, fontSize: 19 }}>{fav ? '★' : '☆'}</Text>
+        <Text style={{ color: fav ? AMBER : on ? '#FFFFFF' : W.muted, fontSize: 19 }}>{fav ? '★' : '☆'}</Text>
       </Pressable>
     </Pressable>
   );
@@ -349,9 +439,9 @@ function SheetTab({ label, on, onPress }) {
       onPress={onPress}
       accessibilityRole="button"
       accessibilityState={{ selected: !!on }}
-      style={({ pressed }) => [{ minHeight: 44, paddingHorizontal: 16, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: on ? c.elevated2 : 'transparent' }, pressed && { opacity: 0.7 }]}
+      style={({ pressed }) => [{ minHeight: 44, paddingHorizontal: 16, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: on ? W.ink : W.soft }, pressed && { opacity: 0.7 }]}
     >
-      <Text numberOfLines={1} style={{ color: on ? c.text : c.muted, fontWeight: on ? '800' : '600', fontSize: 15 }}>{label}</Text>
+      <Text numberOfLines={1} style={{ color: on ? '#FFFFFF' : W.ink, fontWeight: on ? '800' : '600', fontSize: 14 }}>{label}</Text>
     </Pressable>
   );
 }
@@ -364,9 +454,9 @@ function MiniSwitch({ on, onChange, label }) {
       accessibilityRole="switch"
       accessibilityState={{ checked: !!on }}
       accessibilityLabel={label}
-      style={{ width: 56, height: 32, borderRadius: 16, borderWidth: 1, borderColor: c.borderStrong, backgroundColor: on ? c.btn : c.elevated2, justifyContent: 'center', paddingHorizontal: 3, alignItems: on ? 'flex-end' : 'flex-start' }}
+      style={{ width: 56, height: 32, borderRadius: 16, borderWidth: 1, borderColor: on ? W.ink : W.line, backgroundColor: on ? W.ink : W.soft, justifyContent: 'center', paddingHorizontal: 3, alignItems: on ? 'flex-end' : 'flex-start' }}
     >
-      <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: on ? c.btnText : c.muted }} />
+      <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: on ? '#FFFFFF' : W.muted }} />
     </Pressable>
   );
 }
@@ -379,25 +469,51 @@ function PrefRow({ title, sub, on, onToggle, first }) {
       accessibilityRole="checkbox"
       accessibilityState={{ checked: !!on }}
       accessibilityLabel={title}
-      style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 12, borderTopWidth: first ? 0 : 1, borderTopColor: c.border }, pressed && { opacity: 0.7 }]}
+      style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 12, borderTopWidth: first ? 0 : 1, borderTopColor: W.line }, pressed && { opacity: 0.7 }]}
     >
       <View style={{ flex: 1, gap: 2 }}>
-        <T v="h3">{title}</T>
-        {sub ? <T v="caption" muted>{sub}</T> : null}
+        <WText size={15} bold>{title}</WText>
+        {sub ? <WText size={12} muted>{sub}</WText> : null}
       </View>
-      <View style={{ width: 24, height: 24, borderRadius: 5, borderWidth: on ? 0 : 2, borderColor: c.borderStrong, backgroundColor: on ? c.blue : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
+      <View style={{ width: 24, height: 24, borderRadius: 6, borderWidth: on ? 0 : 2, borderColor: W.line, backgroundColor: on ? W.ink : 'transparent', alignItems: 'center', justifyContent: 'center' }}>
         {on ? <Icon name="check" size={16} color="#FFFFFF" /> : null}
       </View>
     </Pressable>
   );
 }
 
+/** A titled card in the chart settings: small uppercase heading, then its rows. */
+function Group({ title, note, children }) {
+  return (
+    <View style={{ gap: 8 }}>
+      <WText size={12} muted bold style={{ letterSpacing: 1, paddingHorizontal: 4 }}>{String(title).toUpperCase()}</WText>
+      <View style={{ borderRadius: 16, borderWidth: 1, borderColor: W.line, backgroundColor: W.soft, paddingHorizontal: 14, paddingVertical: 4 }}>{children}</View>
+      {note ? <WText size={12} muted style={{ paddingHorizontal: 4 }}>{note}</WText> : null}
+    </View>
+  );
+}
+
+/** A control row inside a Group (label on top, control under it). */
+function CtlRow({ title, sub, children }) {
+  return (
+    <View style={{ gap: 8, paddingVertical: 12 }}>
+      <View style={{ gap: 2 }}>
+        <WText size={15} bold>{title}</WText>
+        {sub ? <WText size={12} muted>{sub}</WText> : null}
+      </View>
+      {children}
+    </View>
+  );
+}
+
+const CFG_TABS = [['chart', 'Chart', 'bar-chart-2'], ['display', 'Display', 'monitor'], ['lines', 'Lines', 'minus'], ['draw', 'Drawing', 'edit-2']];
+
 export default function AssetDetailScreen({ route, navigation }) {
   const sym = route.params?.sym || 'EUR/USD';
   const a = assetBy(sym);
   const { height: winH, width: winW } = useLayout();
   const landscape = winW > winH;   // sideways: the asset name and price are hidden so the chart gets the room
-  const { settings, setSetting, positions, account, marketList } = useStore();
+  const { settings, setSetting, positions, trades, account, marketList, updateTrade } = useStore();
   const riskBase = riskBaseOf(settings, account.equity); // risk % is worked out from this fixed amount, not live equity
   const [tf, setTf] = useState('1H');
   useLiveAssets([sym]);                                   // live price + change from the backend
@@ -407,6 +523,35 @@ export default function AssetDetailScreen({ route, navigation }) {
   const { events: calEvents } = useEconomicCalendar();
   const markers = useMemo(() => eventMarkers(candles, calEvents, sym), [candles, calEvents, sym]);
   const hasPx = Number.isFinite(a.price);
+
+  // Remember which asset is open (in memory only, no settings and no API), so the Markets screen can bring the
+  // user back to it after a visit to another tab. Only a real "back" (button, swipe or hardware) forgets it.
+  useEffect(() => { lastOpenAsset = sym; }, [sym]);
+  useEffect(() => {
+    const unsub = navigation.addListener('beforeRemove', (e) => {
+      const type = e && e.data && e.data.action ? e.data.action.type : null;
+      // Only a jump to another tab (a plain NAVIGATE) keeps the asset remembered. Back, reset or log out forget it.
+      if (type && type !== 'NAVIGATE') lastOpenAsset = null;
+    });
+    return unsub;
+  }, [navigation]);
+
+  // No candles: "Loading chart…" at first. If nothing arrives after a few seconds the chart says so plainly, so a
+  // dead connection does not look like an empty market. (No network library is used: this is a timeout.)
+  const [waited, setWaited] = useState(false);
+  const haveCandles = !!liveCandles;
+  useEffect(() => {
+    setWaited(false);
+    if (haveCandles) return undefined;
+    const t = setTimeout(() => setWaited(true), 8000);
+    return () => clearTimeout(t);
+  }, [sym, tf, haveCandles]);
+  const chartEmptyText = liveCandles
+    ? 'No chart data for this market yet'
+    : waited
+      ? 'No internet connection, or the market data can\'t be reached. Check your connection and try again.'
+      : 'Loading chart…';
+
   const [chartType, setChartType] = useState('candles'); // 'candles' | 'line'
   const [menu, setMenu] = useState(null); // 'type' | 'tf' | null
   const [layout, setLayout] = useState('1');
@@ -427,6 +572,7 @@ export default function AssetDetailScreen({ route, navigation }) {
   const [secOpen, setSecOpen] = useState(false);
   const [cfgOpen, setCfgOpen] = useState(false); // chart settings modal
   const [cfgView, setCfgView] = useState('list'); // 'list' | 'colors'
+  const [cfgTab, setCfgTab] = useState('chart'); // chart | display | lines | draw
   const [colorFor, setColorFor] = useState('Up candles'); // which colour the picker is editing
   const [resetN, setResetN] = useState(0); // bump to put the chart back to its default zoom and position
   const [showMarkers, setShowMarkers] = useState(true);
@@ -440,10 +586,18 @@ export default function AssetDetailScreen({ route, navigation }) {
   const [alertFor, setAlertFor] = useState(null);
   const [alertLine, setAlertLine] = useState(null); // { price } draggable alert level placed from the bell icon
   const [toast, setToast] = useState(null);
+  // Messages go away by themselves after a few seconds (a little longer when they have a button).
+  useEffect(() => {
+    if (!toast) return undefined;
+    const t = setTimeout(() => setToast(null), String(toast).startsWith('Alert created') ? 6000 : 3000);
+    return () => clearTimeout(t);
+  }, [toast]);
   const [marker, setMarker] = useState(null);
   const [stageH, setStageH] = useState(0); // height of the area the chart fills
   const [topInset, setTopInset] = useState(120); // space taken by the header and top bar
   const [tradePrompt, setTradePrompt] = useState(false);
+  const [manageId, setManageId] = useState(null); // open position whose entry line was tapped
+  const [moveAsk, setMoveAsk] = useState(null); // { tradeId, patch, isSl, price, amt }: a dragged SL / TP line waiting for Yes or No
   const [pos, setPos] = useState(null); // { dir, entry, stop, target, size, time } planned trade shown on the chart
   const lastStyle = useRef({ id: null, at: 0 });
 
@@ -469,6 +623,7 @@ export default function AssetDetailScreen({ route, navigation }) {
     rerun.current = anaStatusNow.current !== 'idle';
     staleCandles.current = candlesNow.current;
     clearAnalysis();
+    setHistory((h) => h.map((snap) => snap.filter((d) => !d.analysis)));
     setAnaOpen(false);
   }, [sym, tf, clearAnalysis]);
   useEffect(() => {
@@ -492,7 +647,12 @@ export default function AssetDetailScreen({ route, navigation }) {
   const templates = settings.shapeTemplates || {}; // saved style per drawing kind
 
   // Open positions on this market, drawn as entry lines. Matches EUR/USD or EURUSD style symbols.
-  const myPositions = positions.filter((p) => p.asset === sym || p.sym === sym.replace('/', ''));
+  // Each one carries the stop loss and take profit saved on its journal trade, so they can be drawn and edited.
+  const myPositions = positions.filter((p) => p.asset === sym || p.sym === sym.replace('/', '')).map((p) => {
+    const t = p.tradeId ? trades.find((x) => x.id === p.tradeId) : null;
+    const sl = parseFloat(t && t.stop); const tg = parseFloat(t && t.target);
+    return { ...p, stop: Number.isFinite(sl) ? sl : null, target: Number.isFinite(tg) ? tg : null, vpu: valuePerUnit, openedAt: (t && t.openedAt) || p.openedAt };
+  });
   const ask = null;   // the feed gives a last price, not a separate ask
 
   const commit = (next) => { const h = history.slice(0, hIdx + 1); h.push(next); setHistory(h); setHIdx(h.length - 1); };
@@ -526,9 +686,32 @@ export default function AssetDetailScreen({ route, navigation }) {
     if (locked) return;
     const id = 'd' + Date.now();
     if (sh.kind === 'text') { setTextVal(''); setTextDraft({ id, ...sh }); return; }
+    if ((sh.kind === 'long' || sh.kind === 'short') && sh.pts && sh.pts.length > 1 && sh.stop != null) { placeFromTool(sh); return; }
     commit([...drawings, { id, type: 'shape', label: toolLabel(sh.kind), ...(templates[sh.kind] || {}), ...sh }]);
     setTool('cursor');
     setSelId(id);
+  };
+  // The Long / Short position tool places a real trade on the chart: the same draggable entry, stop loss and take profit
+  // as Buy / Sell, sized from your risk. Where the entry sits against the price decides Market, Limit or Stop.
+  const placeFromTool = (sh) => {
+    if (pos) { setToast('Finish or cancel the trade already on the chart first.'); setTool('cursor'); return; }
+    const dir = sh.kind === 'long' ? 'Long' : 'Short';
+    const long = dir === 'Long';
+    const px = livePrice();
+    let entry = fxd(sh.pts[0].p);
+    let order = 'Market';
+    if (Number.isFinite(px)) {
+      const tol = px * 0.0003;
+      if (long ? entry < px - tol : entry > px + tol) order = 'Limit';
+      else if (long ? entry > px + tol : entry < px - tol) order = 'Stop';
+      else entry = fxd(px);
+    }
+    const stop = fxd(sh.stop); const target = fxd(sh.pts[1].p);
+    if (!(long ? stop < entry && target > entry : stop > entry && target < entry)) { setToast(`${long ? 'Long' : 'Short'} position: the stop loss and take profit are on the wrong sides of the entry.`); setTool('cursor'); return; }
+    const raw = ((settings.maxRisk / 100) * riskBase) / ((Math.abs(entry - stop) * vpu(a)) || 1);
+    setTool('cursor');
+    setPos({ dir, entry, stop, target, size: volumeText(raw), time: Date.now(), order, trigger: null });
+    setToast(`${orderName(order, dir)} placed on the chart. Drag the stop loss or take profit, then continue.`);
   };
   // The chart calls this once when the user lets go after moving or reshaping a drawing. A locked drawing ignores it.
   const onShapeEdit = (id, patch) => {
@@ -569,7 +752,9 @@ export default function AssetDetailScreen({ route, navigation }) {
   // A drawing can be hidden on chosen timeframes (Visibility tab of its settings) or hidden altogether (object menu).
   const shapes = drawings.filter((d) => d.type === 'shape' && !d.hidden && !(d.hiddenTfs || []).includes(tf));
   // The analysis drawings are locked, so they can be seen but not dragged or edited like the user's own.
-  const chartShapes = ana.visibleShapes.length ? [...shapes, ...ana.visibleShapes] : shapes;
+  // While an analysis is running its shapes are drawn live. Earlier analysis shapes already saved in your drawings
+  // are left out then, because they carry the same ids (market-analysis-N) and would be drawn twice.
+  const chartShapes = ana.visibleShapes.length && ana.status !== 'complete' ? [...shapes.filter((d) => !d.analysis), ...ana.visibleShapes] : shapes;
   const selDrawing = tool === 'cursor' && selId ? drawings.find((d) => d.id === selId) || null : null;
 
   /* ---------- Object menu actions (all take the drawing id) ---------- */
@@ -580,6 +765,15 @@ export default function AssetDetailScreen({ route, navigation }) {
     commit([...drawings, { ...d, id: nid, locked: false, pts: d.pts.map((q) => ({ ...q, i: q.i + 3 })) }]);
     setSelId(nid);
   };
+  // When an analysis finishes, its drawings join your own drawings, locked. Tap one and press Unlock to change it.
+  useEffect(() => {
+    if (ana.status !== 'complete' || !ana.visibleShapes.length) return;
+    const mine = ana.visibleShapes.map((sh) => ({ ...sh, type: 'shape', label: sh.label || 'Analysis', locked: true }));
+    const h = history.slice(0, hIdx + 1);
+    const cur = h[h.length - 1].filter((d) => !d.analysis);
+    h[h.length - 1] = [...cur, ...mine];
+    setHistory(h);
+  }, [ana.status, ana.visibleShapes]); // eslint-disable-line react-hooks/exhaustive-deps
   const lockDrawing = (id) => { const d = byId(id); if (d) onShapeEdit(id, { locked: !d.locked }); };
   const hideDrawing = (id) => { onShapeEdit(id, { hidden: true }); setSelId(null); };
   const reorder = (id, how) => {
@@ -630,23 +824,120 @@ export default function AssetDetailScreen({ route, navigation }) {
   /* ---------- Trade entry ---------- */
   // Trade entry asks Buy or Sell, then places the position on the chart: entry at the current price with a
   // stop loss and take profit you can hold and drag. Risk and reward are shown in money.
-  const openTradeEntry = () => setTradePrompt(true);
 
-  const chooseTradeDirection = (dir) => {
-    const p = hasPx ? a.price : candles.length ? candles[candles.length - 1].c : null;
-    if (!Number.isFinite(p)) { setTradePrompt(false); return; }
-    const isBuy = dir === 'Long';
-    const stopDist = p * 0.0025;
-    const stop = Number((isBuy ? p - stopDist : p + stopDist).toFixed(a.dec));
-    const target = Number((isBuy ? p + p * 0.005 : p - p * 0.005).toFixed(a.dec));
-    const entry = Number(p.toFixed(a.dec));
-    // Default size risks your per-trade limit (on your risk base) at the default stop.
+  // Order types: Market fills now. Limit waits for a better price (buy below, sell above). Stop waits for a break
+  // (buy above, sell below). Stop limit waits for the trigger, then places a limit order at its own price.
+  const ORDERS = ['Market', 'Limit', 'Stop', 'Stop limit'];
+  const orderName = (o, dir) => {
+    const side = dir === 'Long' ? 'Buy' : 'Sell';
+    return !o || o === 'Market' ? side : `${side} ${o}`;
+  };
+  // Where the entry (and a stop limit's trigger) sits for an order type, around the current price p.
+  const orderPrices = (o, dir, p) => {
+    const long = dir === 'Long';
+    const off = p * 0.002;
+    const fx = (v) => Number(v.toFixed(a.dec));
+    if (o === 'Limit') return { entry: fx(long ? p - off : p + off), trigger: null };
+    if (o === 'Stop') return { entry: fx(long ? p + off : p - off), trigger: null };
+    if (o === 'Stop limit') {
+      const trig = long ? p + off : p - off;
+      return { entry: fx(long ? trig - off * 0.4 : trig + off * 0.4), trigger: fx(trig) };
+    }
+    return { entry: fx(p), trigger: null };
+  };
+  // Is the entry on the right side of the market for this order type? Returns a warning, or null.
+  const orderWarning = (o, dir, entry, trigger, p) => {
+    if (!o || o === 'Market' || !Number.isFinite(p)) return null;
+    const long = dir === 'Long';
+    const ref = o === 'Stop limit' ? trigger : entry;
+    if (o === 'Limit') return (long ? entry < p : entry > p) ? null : `${orderName(o, dir)} must be ${long ? 'below' : 'above'} the current price.`;
+    if (o === 'Stop' || o === 'Stop limit') {
+      if (!(long ? ref > p : ref < p)) return `${orderName(o, dir)} trigger must be ${long ? 'above' : 'below'} the current price.`;
+      if (o === 'Stop limit' && !(long ? entry < trigger : entry > trigger)) return `The limit price must be ${long ? 'below' : 'above'} the trigger.`;
+    }
+    return null;
+  };
+
+  /* ---------- Trade ticket (MT5 style) ----------
+     Pick an order type, set the volume and price, optionally the stop levels, then Sell / Buy. That puts the order on the
+     chart as lines you can still drag, and Continue there logs it in the journal, same as before.
+     An empty stop loss / take profit box means "automatic": the same default distances the old Buy / Sell buttons used. */
+  const livePrice = () => (hasPx ? a.price : candles.length ? candles[candles.length - 1].c : null);
+  const fxd = (v) => Number(Number(v).toFixed(a.dec));
+  const tabOf = (key) => TICKET_TABS.find((t) => t.key === key) || TICKET_TABS[0];
+  const defaultStops = (dir, entry) => {
+    const long = dir === 'Long';
+    return {
+      stop: fxd(long ? entry - entry * 0.0025 : entry + entry * 0.0025),
+      target: fxd(long ? entry + entry * 0.005 : entry - entry * 0.005),
+    };
+  };
+  // A volume as text, rounded to the market's step and kept between its smallest and largest volume.
+  const volumeText = (raw) => { const v = normalizeVolume(a, raw); return (v > 0 ? v : lotSpec(a).min).toFixed(sizeDec(a)); };
+  // The volume that risks your per-trade limit (on your risk base) at the default stop.
+  const autoVolume = (dir, entry) => {
+    const { stop } = defaultStops(dir, entry);
     const raw = ((settings.maxRisk / 100) * riskBase) / ((Math.abs(entry - stop) * vpu(a)) || 1);
-    let size = isFinite(raw) && raw > 0 ? raw.toFixed(sizeDec(a)) : '1';
-    if (!(parseFloat(size) > 0)) size = Math.pow(10, -sizeDec(a)).toFixed(sizeDec(a));
+    return volumeText(raw);
+  };
+  const freshTicket = (tabKey, keepVol) => {
+    const t = tabOf(tabKey);
+    const p = livePrice();
+    const dir = t.dir || 'Long';
+    if (!Number.isFinite(p)) return { tab: t.key, vol: keepVol || '', price: '', trig: '', stops: false, sl: '', tp: '' };
+    const { entry, trigger } = orderPrices(t.order, dir, p);
+    return {
+      tab: t.key,
+      vol: keepVol || autoVolume(dir, entry),
+      price: t.order === 'Market' ? '' : entry.toFixed(a.dec),
+      trig: trigger != null ? trigger.toFixed(a.dec) : '',
+      stops: false, sl: '', tp: '',
+    };
+  };
+  const [tk, setTk] = useState({ tab: 'Market', vol: '', price: '', trig: '', stops: false, sl: '', tp: '' });
+  const openTradeEntry = () => { setTk(freshTicket('Market')); setTradePrompt(true); };
+  const pickTab = (key) => setTk((prev) => ({ ...freshTicket(key, prev.vol), stops: prev.stops }));
+  const setTkField = (k) => (v) => setTk((prev) => ({ ...prev, [k]: v }));
+  const stepTk = (k, dir, stepSize, decimals) => setTk((prev) => {
+    const base = toNum(prev[k]) != null ? toNum(prev[k]) : (k === 'vol' ? 0 : livePrice());
+    const next = Math.max(k === 'vol' ? stepSize : 0, (Number.isFinite(base) ? base : 0) + dir * stepSize);
+    return { ...prev, [k]: next.toFixed(decimals) };
+  });
+
+  // The order this ticket would place if the given side is pressed, or why it cannot be placed.
+  const ticketOrder = (dirIn) => {
+    const t = tabOf(tk.tab);
+    const dir = t.dir || dirIn;
+    const long = dir === 'Long';
+    const p = livePrice();
+    if (!Number.isFinite(p)) return { issue: 'Waiting for a price for this market.' };
+    const vol = toNum(tk.vol);
+    if (!(vol > 0)) return { issue: 'Enter a volume above 0.' };
+    const spec = lotSpec(a);
+    if (vol < spec.min - 1e-9) return { issue: `Smallest volume is ${spec.min}.` };
+    if (vol > spec.max) return { issue: `Largest volume is ${spec.max}.` };
+    if (Math.abs(vol / spec.step - Math.round(vol / spec.step)) > 1e-6) return { issue: `Volume must be in steps of ${spec.step}.` };
+    let entry = fxd(p); let trigger = null;
+    if (t.order !== 'Market') {
+      entry = toNum(tk.price);
+      if (entry == null) return { issue: t.order === 'Stop limit' ? 'Enter the stop limit price.' : 'Enter a price.' };
+      if (t.order === 'Stop limit') { trigger = toNum(tk.trig); if (trigger == null) return { issue: 'Enter the trigger price.' }; }
+      const warn = orderWarning(t.order, dir, entry, trigger, p);
+      if (warn) return { issue: warn };
+    }
+    const def = defaultStops(dir, entry);
+    const sl = tk.stops ? toNum(tk.sl) : null;
+    const tp = tk.stops ? toNum(tk.tp) : null;
+    if (sl != null && !(long ? sl < entry : sl > entry)) return { issue: `Stop loss must be ${long ? 'below' : 'above'} the entry.` };
+    if (tp != null && !(long ? tp > entry : tp < entry)) return { issue: `Take profit must be ${long ? 'above' : 'below'} the entry.` };
+    return { dir, order: t.order, entry, trigger, stop: sl != null ? sl : def.stop, target: tp != null ? tp : def.target, size: String(tk.vol), auto: { sl: sl == null, tp: tp == null } };
+  };
+  const placeTicket = (dirIn) => {
+    const o = ticketOrder(dirIn);
+    if (o.issue) return;
     setTradePrompt(false);
     setTool('cursor');
-    setPos({ dir, entry, stop, target, size, time: Date.now() });
+    setPos({ dir: o.dir, entry: o.entry, stop: o.stop, target: o.target, size: o.size, time: Date.now(), order: o.order, trigger: o.trigger });
   };
 
   // When the analysis finds an entry confirmation, the buy / sell box is placed on the chart for you, ready to
@@ -655,31 +946,46 @@ export default function AssetDetailScreen({ route, navigation }) {
   const toldNone = useRef(false);
   useEffect(() => {
     if (ana.status !== 'complete' || !ana.analysis) return;
-    const sig = findEntrySignal(ana.analysis, candles, a.dec);
-    if (!sig) { if (!toldNone.current) { toldNone.current = true; setToast('Analysis done. No entry confirmation yet.'); } return; }
+    if (tf !== '4H') { if (!toldNone.current) { toldNone.current = true; setToast('Zones and structure drawn. Switch to 4H for entry signals.'); } return; }
+    const sig = ana.analysis.plan;
+    if (!sig) { if (!toldNone.current) { toldNone.current = true; setToast('Analysis done. No trade plan yet.'); } return; }
     if (placedSignal.current === sig.key || pos) return;
     placedSignal.current = sig.key;
     const raw = ((settings.maxRisk / 100) * riskBase) / ((Math.abs(sig.entry - sig.stop) * vpu(a)) || 1);
     let size = isFinite(raw) && raw > 0 ? raw.toFixed(sizeDec(a)) : '1';
     if (!(parseFloat(size) > 0)) size = Math.pow(10, -sizeDec(a)).toFixed(sizeDec(a));
     setTool('cursor');
-    setPos({ dir: sig.dir, entry: sig.entry, stop: sig.stop, target: sig.target, size, time: Date.now() });
-    setToast(`Entry confirmed: ${sig.dir === 'Long' ? 'Buy' : 'Sell'} placed on the chart (${sig.reason}).`);
+    setPos({ dir: sig.dir, entry: sig.entry, stop: sig.stop, target: sig.target, size, time: Date.now(), order: sig.kind === 'retest' ? 'Limit' : 'Market', trigger: null });
+    setToast(sig.kind === 'retest'
+      ? `Retest plan: ${sig.dir === 'Long' ? 'Buy' : 'Sell'} Limit placed at ${sig.entry}. Drag it to adjust.`
+      : `Entry confirmed: ${sig.dir === 'Long' ? 'Buy' : 'Sell'} placed on the chart (${sig.reason}).`);
   }, [ana.status, ana.analysis]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { placedSignal.current = null; toldNone.current = false; }, [sym, tf]);
 
   const money = pos ? positionMoney(a, pos, riskBase) : null;
   const chartPos = pos && money ? {
     dir: pos.dir, entry: pos.entry, stop: pos.stop, target: pos.target,
+    pending: !!pos.order && pos.order !== 'Market', trigger: pos.trigger != null ? pos.trigger : null,
+    entryText: orderName(pos.order, pos.dir).toUpperCase(),
     slText: prefs.pnl ? `SL  −${usd(money.risk)} · ${money.riskPct.toFixed(2)}%` : 'SL',
     tpText: prefs.pnl ? `TP  +${usd(money.reward)} · ${money.rr.toFixed(2)}R` : 'TP',
   } : null;
   const onPosition = (patch) => setPos((p) => (p ? { ...p, ...patch } : p));
+  // Switching order type moves the entry to the right side of the market and keeps the stop and target distances.
+  const changeOrder = (o) => setPos((p) => {
+    if (!p) return p;
+    const px = hasPx ? a.price : candles.length ? candles[candles.length - 1].c : p.entry;
+    const next = orderPrices(o, p.dir, px);
+    const d = next.entry - p.entry;
+    const fx = (v) => Number(v.toFixed(a.dec));
+    return { ...p, order: o, entry: next.entry, trigger: next.trigger, stop: fx(p.stop + d), target: fx(p.target + d) };
+  });
+  const posWarn = pos ? orderWarning(pos.order, pos.dir, pos.entry, pos.trigger, hasPx ? a.price : candles.length ? candles[candles.length - 1].c : null) : null;
 
   const continueTrade = () => {
     if (!pos) return;
     const f = (v) => Number(v).toFixed(a.dec);
-    const draft = { asset: sym, dir: pos.dir, entry: f(pos.entry), stop: f(pos.stop), target: f(pos.target), size: String(pos.size) };
+    const draft = { asset: sym, dir: pos.dir, entry: f(pos.entry), stop: f(pos.stop), target: f(pos.target), size: String(pos.size), orderType: orderName(pos.order, pos.dir), ...(pos.trigger != null ? { trigger: f(pos.trigger) } : null) };
     setPos(null);
     setFull(false);
     navigation.navigate('AddTrade', { draft });
@@ -702,18 +1008,20 @@ export default function AssetDetailScreen({ route, navigation }) {
   const pickMenu = (key) => {
     if (key === 'trade') { setSecOpen(false); setTimeout(openTradeEntry, 250); return; }
     if (key === 'analysis') { openAnalysis(); return; }
+    if (key === 'alert') { setSecOpen(false); setTimeout(toggleAlertLine, 250); return; }
+    if (key === 'settings') { setSecOpen(false); setTimeout(openSettings, 250); return; }
     setSection(key);
   };
-  const menuTitle = section === 'home' ? `${sym} · Menu` : `${sym} · ${(MENU.find((x) => x[0] === section) || [])[1] || ''}`;
+  const menuTitle = section === 'home' ? `${sym} · Tools` : `${sym} · ${(MENU.find((x) => x[0] === section) || [])[1] || ''}`;
 
   /* ---------- Toolbar: pair, timeframe, chart type, alert, draw, add, settings ---------- */
-  const pairOptions = marketList.includes(sym) ? marketList : [sym, ...marketList];
+  const pairOptions = [...new Set(marketList.includes(sym) ? marketList : [sym, ...marketList])];
   const typeInfo = CHART_TYPES.find((t) => t[0] === chartType) || CHART_TYPES[0];
   const openDrawings = () => { setMenu(null); setDrawRow(true); setToolsOpen(true); };
   const toggleDrawings = () => {
     if (toolsOpen) { setToolsOpen(false); setDrawRow(false); } else openDrawings();
   };
-  const openSettings = () => { setMenu(null); setCfgView('list'); setCfgOpen(true); };
+  const openSettings = () => { setMenu(null); setCfgView('list'); setCfgTab('chart'); setCfgOpen(true); };
   const openPicker = (which) => { setToolsOpen(false); setMenu(which); };
 
   // Sits just above the app's navigation bar. Tapping timeframe or type swaps the toolbar for that picker in place;
@@ -741,11 +1049,9 @@ export default function AssetDetailScreen({ route, navigation }) {
           <ScrubBtn first grow={2.2} text={sym} label={`Change pair, ${sym}`} options={pairOptions} withIcon value={sym} onSelect={switchSym} onTap={() => { setMenu(null); setToolsOpen(false); setSymOpen(true); }} />
           <ScrubBtn text={tf} label={`Timeframe, ${tf}`} options={TFS} value={tf} onSelect={setTf} onTap={() => openPicker('tf')} />
           <ToolbarBtn icon={typeInfo[2]} label={`Chart type, ${typeInfo[1]}`} onPress={() => openPicker('type')} />
-          <ToolbarBtn icon="bell" label={alertLine ? 'Remove alert line' : 'Create alert'} on={!!alertLine} onPress={() => { setToolsOpen(false); toggleAlertLine(); }} />
           <ToolbarBtn icon="edit-2" label="Drawing tools" on={drawRow} onPress={toggleDrawings} />
           <ToolbarBtn icon="plus" label="Trade entry and insights" onPress={() => { setToolsOpen(false); openMenu(); }} />
           <ToolbarBtn icon={full ? 'minimize' : 'maximize'} label={full ? 'Exit full screen' : 'Full screen'} onPress={() => { setMenu(null); setToolsOpen(false); setFull(!full); }} />
-          <ToolbarBtn icon="settings" label="Chart settings" onPress={() => { setToolsOpen(false); openSettings(); }} />
         </View>
       )}
     </View>
@@ -760,7 +1066,8 @@ export default function AssetDetailScreen({ route, navigation }) {
       onPick={(id) => { setSelId(null); setTool(tool === id ? 'cursor' : id); }}
       onMore={openDrawings}
       maxH={maxH}
-      bounds={{ minX: -6, maxX: Math.max(0, winW - 60), minY: -4, maxY: Math.max(0, maxH - 120) }}
+      horizontal={landscape}
+      bounds={{ minX: -6, maxX: Math.max(0, winW - 60), minY: -4, maxY: Math.max(0, maxH - (landscape ? 100 : 120)) }}
     />
   ) : null);
 
@@ -787,7 +1094,20 @@ export default function AssetDetailScreen({ route, navigation }) {
 
   // Floating toolbar over the top of the chart while a drawing is selected: grip, template, colours, text, width, line style, delete, more.
   // `top` is where it sits: under the header in the normal screen, at the top of the chart in full screen.
-  const styleBar = (top) => (selDrawing && selDrawing.type === 'shape' && !locked && layout === '1' ? (
+  const styleBar = (top) => (selDrawing && selDrawing.type === 'shape' && selDrawing.locked && layout === '1' ? (
+    <View pointerEvents="box-none" style={{ position: 'absolute', left: 56, right: 12, top, alignItems: 'flex-start' }}>
+      <Row gap={10} style={{ backgroundColor: c.white, borderRadius: 14, paddingLeft: 12, paddingRight: 6, height: 44, alignItems: 'center' }}>
+        <Icon name="lock" size={16} color={c.black} />
+        <Text style={{ color: c.black, fontWeight: '700', fontSize: 13 }}>{selDrawing.analysis ? 'Locked analysis' : 'Locked'}</Text>
+        <Pressable onPress={() => lockDrawing(selDrawing.id)} accessibilityRole="button" accessibilityLabel="Unlock to edit" style={{ height: 32, paddingHorizontal: 14, borderRadius: 10, backgroundColor: c.black, alignItems: 'center', justifyContent: 'center' }}>
+          <Text style={{ color: c.white, fontWeight: '800', fontSize: 13 }}>Unlock</Text>
+        </Pressable>
+        <Pressable onPress={() => removeDrawing(selDrawing.id)} hitSlop={6} accessibilityRole="button" accessibilityLabel="Delete" style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center' }}>
+          <Icon name="trash-2" size={16} color={c.red} />
+        </Pressable>
+      </Row>
+    </View>
+  ) : selDrawing && selDrawing.type === 'shape' && !locked && layout === '1' ? (
     <View pointerEvents="box-none" style={{ position: 'absolute', left: 56, right: 12, top }}>
       <ShapeStyleBar
         key={selDrawing.id}
@@ -804,13 +1124,13 @@ export default function AssetDetailScreen({ route, navigation }) {
 
   const chartEl = (h, inset = 0) => (
     layout === '1' ? (
-      <CandleChart key={`main${sym}${resetN}`} candles={candles} height={h} topInset={inset} decimals={a.dec} type={chartType} tf={tf} zones={zones} lines={lines} shapes={chartShapes} markers={showMarkers ? markers : []} tool={locked ? 'cursor' : tool} hideDrawings={hide} magnet={magnet} onShape={onShape} selectedShape={selId} onSelectShape={setSelId} onShapeEdit={onShapeEdit} editable={!locked} onMarker={setMarker} selectedMarker={marker?.id} position={chartPos} onPosition={onPosition} alertLine={alertLine} onAlertLine={onAlertLine} prefs={prefs} ask={ask} openPositions={myPositions} />
+      <CandleChart key={`main${sym}${resetN}`} candles={candles} height={h} topInset={inset} decimals={a.dec} type={chartType} tf={tf} zones={zones} lines={lines} shapes={chartShapes} markers={showMarkers ? markers : []} tool={locked ? 'cursor' : tool} hideDrawings={hide} magnet={magnet} onShape={onShape} selectedShape={selId} onSelectShape={setSelId} onShapeEdit={onShapeEdit} editable={!locked} onMarker={setMarker} selectedMarker={marker?.id} position={chartPos} onPosition={onPosition} alertLine={alertLine} onAlertLine={onAlertLine} prefs={prefs} ask={ask} openPositions={myPositions} onPositionPress={(p) => setManageId(p.id)} onOpenPositionEdit={onOpenPositionEdit} emptyText={chartEmptyText} />
     ) : (
       <Row style={{ flexWrap: 'wrap' }} gap={8}>
         {(layout === '2' ? ['15m', '1H'] : ['5m', '15m', '1H', '4H']).map((t) => (
           <View key={t} style={{ flexGrow: 1, flexBasis: 280 }}>
             <T v="caption" muted>{sym}, {t}</T>
-            <CandleChart candles={candles.slice(layout === '2' ? 20 : 40)} height={layout === '2' ? Math.max(200, (h - 24) / 2) : 200} decimals={a.dec} type={chartType} tf={t} zones={zones} lines={lines} shapes={shapes} hideDrawings={hide} prefs={prefs} />
+            <CandleChart candles={candles.slice(layout === '2' ? 20 : 40)} height={layout === '2' ? Math.max(200, (h - 24) / 2) : 200} decimals={a.dec} type={chartType} tf={t} zones={zones} lines={lines} shapes={shapes} hideDrawings={hide} prefs={prefs} emptyText={chartEmptyText} />
           </View>
         ))}
       </Row>
@@ -818,8 +1138,9 @@ export default function AssetDetailScreen({ route, navigation }) {
   );
 
   /* ---------- Modals ---------- */
+  // One tool per line, full width.
   const toolGrid = (items) => (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+    <View style={{ flexDirection: 'column', gap: 6 }}>
       {items.map(([id, label, icon]) => (
         <ToolCard key={id} label={label} icon={icon} on={tool === id} fav={favTools.includes(id)} onPick={() => { setSelId(null); setTool(id); setToolsOpen(false); }} onFav={() => toggleFav(id)} />
       ))}
@@ -840,76 +1161,81 @@ export default function AssetDetailScreen({ route, navigation }) {
   const toolsPanel = (boxH, top = 0) => (toolsOpen ? (
     <>
     <Pressable onPress={() => setToolsOpen(false)} accessibilityRole="button" accessibilityLabel="Close drawings" style={{ position: 'absolute', left: 0, right: 0, top, bottom: 0 }} />
-    <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: Math.min(boxH, Math.max(260, Math.round(boxH * 0.65))), backgroundColor: c.surface, borderTopWidth: 1, borderTopColor: c.borderStrong, borderTopLeftRadius: 18, borderTopRightRadius: 18 }}>
-      <Row style={{ justifyContent: 'space-between', paddingLeft: 16, paddingRight: 6, borderBottomWidth: 1, borderBottomColor: c.border }}>
-        <T v="h2">Drawings</T>
-        <Pressable onPress={() => setToolsOpen(false)} accessibilityRole="button" accessibilityLabel="Close drawings" style={{ width: 44, height: 48, alignItems: 'center', justifyContent: 'center' }}><Icon name="x" size={20} /></Pressable>
-      </Row>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, gap: 16 }} keyboardShouldPersistTaps="handled">
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ gap: 4 }}>
+    <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: Math.min(boxH, Math.max(300, Math.round(boxH * 0.78))), backgroundColor: W.bg, borderTopWidth: 1, borderTopColor: W.line, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: 'hidden' }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 18, paddingRight: 6, minHeight: 56, borderBottomWidth: 1, borderBottomColor: W.line }}>
+        <Text style={{ color: W.ink, fontSize: 18, fontWeight: '800' }}>Drawings</Text>
+        <Pressable onPress={() => setToolsOpen(false)} accessibilityRole="button" accessibilityLabel="Close drawings" style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}><Icon name="x" size={20} color={W.ink} /></Pressable>
+      </View>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, borderBottomWidth: 1, borderBottomColor: W.line }} contentContainerStyle={{ gap: 6, paddingHorizontal: 12, paddingVertical: 8 }}>
         {toolTabs.map((t) => <SheetTab key={t} label={t} on={toolTab === t} onPress={() => setToolTab(t)} />)}
       </ScrollView>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 24, gap: 14 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator>
 
       {toolTab === 'Favorites' ? (
         favGroups.length ? favGroups.map(({ g, items }) => (
           <View key={g.id} style={{ gap: 8 }}>
-            <T v="label" muted style={{ letterSpacing: 0.6 }}>{g.label.toUpperCase()}</T>
+            <WText size={12} muted bold style={{ letterSpacing: 0.8 }}>{g.label.toUpperCase()}</WText>
             {toolGrid(items)}
           </View>
-        )) : <T v="small" muted>No favorites yet. Open a tab and tap ☆ on a tool to pin it to the chart.</T>
+        )) : <WText size={13} muted>No favorites yet. Open a tab and tap ☆ on a tool to pin it to the chart.</WText>
       ) : null}
 
       {toolTab === 'Tools' ? (
         <>
           <View style={{ gap: 8 }}>
-            <T v="label">Chart layout</T>
-            <Segmented options={['1', '2', '4']} value={layout} onChange={setLayout} />
+            <WText size={13} bold>Chart layout</WText>
+            <WSegmented options={['1', '2', '4']} value={layout} onChange={setLayout} />
           </View>
-          <Row style={{ flexWrap: 'wrap' }} gap={8}>
-            <Button small variant="secondary" icon="corner-up-left" label="Undo" onPress={undo} />
-            <Button small variant="secondary" icon="corner-up-right" label="Redo" onPress={redo} />
-            <Button small variant="secondary" icon="refresh-cw" label="Reset zoom" onPress={() => { resetZoom(); setToolsOpen(false); }} />
-            <Button small variant="ghost" icon="trash-2" label="Delete all drawings" onPress={() => { commit([]); setSelId(null); }} />
-          </Row>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <WButton variant="secondary" label="Undo" onPress={undo} style={{ height: 42, paddingHorizontal: 16 }} />
+            <WButton variant="secondary" label="Redo" onPress={redo} style={{ height: 42, paddingHorizontal: 16 }} />
+            <WButton variant="secondary" label="Reset zoom" onPress={() => { resetZoom(); setToolsOpen(false); }} style={{ height: 42, paddingHorizontal: 16 }} />
+            <WButton variant="ghost" label="Delete all drawings" onPress={() => { commit([]); setSelId(null); }} style={{ height: 42, paddingHorizontal: 16 }} />
+          </View>
           {drawings.length ? (
-            <Card pad={0}>
-              <T v="caption" muted style={{ padding: 12 }}>Your drawings</T>
+            <View style={{ borderRadius: 16, borderWidth: 1, borderColor: W.line, overflow: 'hidden' }}>
+              <WText size={12} muted bold style={{ padding: 12 }}>Your drawings</WText>
               {drawings.map((d) => (
-                <Row key={d.id} style={{ paddingHorizontal: 12, paddingVertical: 8, borderTopWidth: 1, borderTopColor: c.border, flexWrap: 'wrap' }} gap={8}>
-                  <Icon name={d.type === 'zone' ? 'square' : d.type === 'line' ? 'minus' : (ALL_TOOLS.find((t) => t[0] === d.kind) || [])[2] || 'edit-3'} size={15} />
-                  <T v="small" mono style={{ flex: 1 }} numberOfLines={1}>{drawingLine(d)}</T>
-                  {canAlert(d) ? <Button small variant="secondary" icon="bell" label="Create alert" onPress={() => { setToolsOpen(false); setTimeout(() => alertDrawing(d), 250); }} /> : null}
-                  <Button small variant="ghost" icon="trash-2" label="Delete" onPress={() => removeDrawing(d.id)} />
-                </Row>
+                <View key={d.id} style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, paddingHorizontal: 12, paddingVertical: 8, borderTopWidth: 1, borderTopColor: W.line }}>
+                  <Icon name={d.type === 'zone' ? 'square' : d.type === 'line' ? 'minus' : (ALL_TOOLS.find((t) => t[0] === d.kind) || [])[2] || 'edit-3'} size={15} color={W.ink} />
+                  <WText size={13} style={{ flex: 1 }} numberOfLines={1}>{drawingLine(d)}</WText>
+                  {canAlert(d) ? <WButton variant="secondary" label="Create alert" onPress={() => { setToolsOpen(false); setTimeout(() => alertDrawing(d), 250); }} style={{ height: 38, paddingHorizontal: 12 }} /> : null}
+                  <WButton variant="ghost" label="Delete" onPress={() => removeDrawing(d.id)} style={{ height: 38, paddingHorizontal: 12 }} />
+                </View>
               ))}
-            </Card>
-          ) : <T v="small" muted>Nothing drawn yet. Pick a tool and draw on the chart.</T>}
+            </View>
+          ) : <WText size={13} muted>Nothing drawn yet. Pick a tool and draw on the chart.</WText>}
         </>
       ) : null}
 
       {TOOL_GROUPS.map((g) => (toolTab === g.label ? <View key={g.id}>{toolGrid(g.tools)}</View> : null))}
       </ScrollView>
-      <Row style={{ justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 10, borderTopWidth: 1, borderTopColor: c.border }}>
-        <Row gap={12} style={{ flex: 1 }}>
-          <Icon name="star" size={22} />
-          <T v="h3" style={{ fontWeight: '500', flexShrink: 1 }}>Show favorites on chart</T>
-        </Row>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingHorizontal: 16, paddingVertical: 12, borderTopWidth: 1, borderTopColor: W.line }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1 }}>
+          <Icon name="star" size={20} color={W.ink} />
+          <WText size={15} bold style={{ flexShrink: 1 }}>Show favorites on chart</WText>
+        </View>
         <MiniSwitch on={showFavBar} onChange={(v) => setSetting('favBar', v)} label="Show favorites on chart" />
-      </Row>
+      </View>
     </View>
     </>
   ) : null);
 
   // Note text for the Text tool, or the words added to a drawing with the T button.
   const textSheet = (
-    <Sheet
+    <WhiteSheet
       visible={!!textDraft}
       onClose={() => setTextDraft(null)}
       title={textDraft && textDraft.edit ? 'Edit text' : 'Add text'}
-      footer={<Row style={{ justifyContent: 'flex-end' }}><Button variant="ghost" label="Cancel" onPress={() => setTextDraft(null)} /><Button label={textDraft && textDraft.edit ? 'Save text' : 'Add to chart'} icon="check" onPress={saveText} /></Row>}
+      footer={(
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <WButton variant="ghost" label="Cancel" onPress={() => setTextDraft(null)} />
+          <WButton label={textDraft && textDraft.edit ? 'Save text' : 'Add to chart'} onPress={saveText} />
+        </View>
+      )}
     >
-      <Field label="Note" value={textVal} onChangeText={setTextVal} placeholder="What do you want to remember here?" autoFocus style={{ flexBasis: 'auto', flexGrow: 0 }} />
-    </Sheet>
+      <WField label="Note" value={textVal} onChangeText={setTextVal} placeholder="What do you want to remember here?" autoFocus style={{ flexBasis: 'auto', flexGrow: 0 }} />
+    </WhiteSheet>
   );
 
   // The settings dialog of the selected drawing: Inputs, Style and Visibility.
@@ -954,81 +1280,135 @@ export default function AssetDetailScreen({ route, navigation }) {
 
   // Chart settings modal: a list like a platform settings page, with a checkbox on each line. Colors opens the colour picker.
   const settingsSheet = (
-    <Sheet
+    <WhiteSheet
       visible={cfgOpen}
       onClose={() => setCfgOpen(false)}
       title={cfgView === 'colors' ? 'Chart colors' : 'Chart settings'}
       footer={cfgView === 'colors' ? (
-        <Row style={{ justifyContent: 'space-between' }}>
-          <Button variant="ghost" icon="chevron-left" label="Back" onPress={() => setCfgView('list')} />
-          <Button variant="secondary" icon="rotate-ccw" label="Reset colors" onPress={() => setPrefs({ up: null, down: null })} />
-        </Row>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <WButton variant="ghost" label="Back" onPress={() => setCfgView('list')} />
+          <WButton variant="secondary" label="Reset colors" onPress={() => setPrefs({ up: null, down: null })} />
+        </View>
       ) : (
-        <Row style={{ justifyContent: 'space-between' }}>
-          <Button variant="ghost" icon="rotate-ccw" label="Reset all" onPress={() => setSetting('chartPrefs', {})} />
-          <Button label="Done" icon="check" onPress={() => setCfgOpen(false)} />
-        </Row>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <WButton variant="ghost" label="Reset all" onPress={() => setSetting('chartPrefs', {})} />
+          <WButton label="Done" onPress={() => setCfgOpen(false)} />
+        </View>
       )}
     >
       {cfgView === 'colors' ? (
         <>
-          <Segmented options={['Up candles', 'Down candles']} value={colorFor} onChange={setColorFor} />
+          <WSegmented options={['Up candles', 'Down candles']} value={colorFor} onChange={setColorFor} />
           <ColorPicker
+            white
             key={colorFor}
             idPrefix={colorFor === 'Up candles' ? 'cu' : 'cd'}
             value={colorFor === 'Up candles' ? upHex : downHex}
             onChange={(hex) => setPrefs(colorFor === 'Up candles' ? { up: hex } : { down: hex })}
           />
-          <Row gap={10} style={{ marginTop: 4 }}>
+          <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
             <View style={{ flex: 1, height: 44, borderRadius: 10, backgroundColor: upHex, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: '#000', fontWeight: '800', fontSize: 12 }}>UP</Text></View>
             <View style={{ flex: 1, height: 44, borderRadius: 10, backgroundColor: downHex, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: '#000', fontWeight: '800', fontSize: 12 }}>DOWN</Text></View>
-          </Row>
-          <T v="caption" muted>Used for candles, the line chart, the last price line and the price tag.</T>
+          </View>
+          <WText size={12} muted>Used for candles, the line chart, the last price line and the price tag.</WText>
         </>
       ) : (
         <>
-          <View style={{ gap: 8 }}>
-            <T v="h3">Chart style</T>
-            <T v="caption" muted>Chart line type and appearance of bars</T>
-            <Segmented options={CHART_TYPES.map((t) => t[1])} value={typeInfo[1]} onChange={(label) => { const t = CHART_TYPES.find((x) => x[1] === label); if (t) setChartType(t[0]); }} />
-          </View>
-          <View style={{ gap: 8 }}>
-            <T v="h3">Timeframe</T>
-            <Row style={{ flexWrap: 'wrap' }} gap={6}>
-              {TFS.map((t) => <Chip key={t} label={t} on={tf === t} onPress={() => setTf(t)} />)}
-            </Row>
-          </View>
-          <View style={{ gap: 8 }}>
-            <T v="h3">Chart layout</T>
-            <Segmented options={['1', '2', '4']} value={layout} onChange={setLayout} />
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {CFG_TABS.map(([k, label, icon]) => {
+              const on = cfgTab === k;
+              return (
+                <Pressable key={k} onPress={() => setCfgTab(k)} accessibilityRole="tab" accessibilityState={{ selected: on }} accessibilityLabel={label}
+                  style={{ flex: 1, height: 52, borderRadius: 12, alignItems: 'center', justifyContent: 'center', gap: 3, backgroundColor: on ? W.ink : W.soft, borderWidth: 1, borderColor: on ? W.ink : W.line }}>
+                  <Icon name={icon} size={17} color={on ? '#FFFFFF' : W.muted} />
+                  <Text style={{ color: on ? '#FFFFFF' : W.muted, fontSize: 11.5, fontWeight: '700' }}>{label}</Text>
+                </Pressable>
+              );
+            })}
           </View>
 
-          <View>
-            <PrefRow first title="Event markers" sub="Show the news and event markers on the chart" on={showMarkers} onToggle={() => setShowMarkers(!showMarkers)} />
-            <PrefRow title="Show drawings" sub="Show your zones, levels and drawings" on={!hide} onToggle={() => setHide(!hide)} />
-            <PrefRow title="Snap to price" sub="Drawings snap to the nearest open, high, low or close" on={magnet} onToggle={() => setMagnet(!magnet)} />
-            <PrefRow title="Lock drawings" sub="Stop new drawings and editing while you move around the chart" on={locked} onToggle={() => setLocked(!locked)} />
-            {PREF_ROWS.map(([key, title, sub]) => (
-              <PrefRow key={key} title={title} sub={sub} on={!!prefs[key]} onToggle={() => setPrefs({ [key]: !prefs[key] })} />
-            ))}
-            <Pressable
-              onPress={() => setCfgView('colors')}
-              accessibilityRole="button"
-              accessibilityLabel="Colors"
-              style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderTopWidth: 1, borderTopColor: c.border }, pressed && { opacity: 0.7 }]}
-            >
-              <View style={{ flex: 1, gap: 2 }}>
-                <T v="h3">Colors</T>
-                <T v="caption" muted>Customize color scheme</T>
-              </View>
-              <View style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: upHex, borderWidth: 1, borderColor: c.borderStrong }} />
-              <View style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: downHex, borderWidth: 1, borderColor: c.borderStrong }} />
-              <Icon name="chevron-right" size={16} color={c.muted} />
-            </Pressable>
-          </View>
+          {cfgTab === 'chart' ? (
+            <>
+              <Group title="Chart type">
+                <CtlRow title="Chart style" sub="Line type and appearance of bars">
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {CHART_TYPES.map((t) => <WChip key={t[0]} label={t[1]} on={typeInfo[1] === t[1]} onPress={() => setChartType(t[0])} />)}
+                  </View>
+                </CtlRow>
+              </Group>
+              <Group title="Timeframe and layout">
+                <CtlRow title="Timeframe">
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {TFS.map((t) => <WChip key={t} label={t} on={tf === t} onPress={() => setTf(t)} />)}
+                  </View>
+                </CtlRow>
+                <View style={{ height: 1, backgroundColor: W.line }} />
+                <CtlRow title="Chart layout" sub="Number of charts on screen">
+                  <WSegmented options={['1', '2', '4']} value={layout} onChange={setLayout} />
+                </CtlRow>
+              </Group>
+              <Group title="Appearance">
+                <Pressable
+                  onPress={() => setCfgView('colors')}
+                  accessibilityRole="button"
+                  accessibilityLabel="Colors"
+                  style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12 }, pressed && { opacity: 0.7 }]}
+                >
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <WText size={15} bold>Candle colors</WText>
+                    <WText size={12} muted>Customize the color scheme</WText>
+                  </View>
+                  <View style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: upHex, borderWidth: 1, borderColor: W.line }} />
+                  <View style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: downHex, borderWidth: 1, borderColor: W.line }} />
+                  <Icon name="chevron-right" size={16} color={W.muted} />
+                </Pressable>
+              </Group>
+            </>
+          ) : null}
+
+          {cfgTab === 'display' ? (
+            <>
+              <Group title="Status line and data">
+                {PREF_ROWS.filter((r) => ['ohlc', 'dataWindow', 'countdown', 'sessions'].includes(r[0])).map(([key, title, sub], i) => (
+                  <PrefRow key={key} first={i === 0} title={title} sub={sub} on={!!prefs[key]} onToggle={() => setPrefs({ [key]: !prefs[key] })} />
+                ))}
+              </Group>
+              <Group title="Canvas">
+                {PREF_ROWS.filter((r) => ['grid', 'separators', 'free'].includes(r[0])).map(([key, title, sub], i) => (
+                  <PrefRow key={key} first={i === 0} title={title} sub={sub} on={!!prefs[key]} onToggle={() => setPrefs({ [key]: !prefs[key] })} />
+                ))}
+              </Group>
+              <Group title="Markers">
+                <PrefRow first title="Event markers" sub="Show the news and event markers on the chart" on={showMarkers} onToggle={() => setShowMarkers(!showMarkers)} />
+              </Group>
+            </>
+          ) : null}
+
+          {cfgTab === 'lines' ? (
+            <>
+              <Group title="Price lines">
+                {PREF_ROWS.filter((r) => ['lastLine', 'askLine'].includes(r[0])).map(([key, title, sub], i) => (
+                  <PrefRow key={key} first={i === 0} title={title} sub={sub} on={!!prefs[key]} onToggle={() => setPrefs({ [key]: !prefs[key] })} />
+                ))}
+              </Group>
+              <Group title="Trades and levels">
+                {PREF_ROWS.filter((r) => ['positions', 'sltp', 'pnl'].includes(r[0])).map(([key, title, sub], i) => (
+                  <PrefRow key={key} first={i === 0} title={title} sub={sub} on={!!prefs[key]} onToggle={() => setPrefs({ [key]: !prefs[key] })} />
+                ))}
+              </Group>
+            </>
+          ) : null}
+
+          {cfgTab === 'draw' ? (
+            <Group title="Drawings">
+              <PrefRow first title="Show drawings" sub="Show your zones, levels and drawings" on={!hide} onToggle={() => setHide(!hide)} />
+              <PrefRow title="Snap to price" sub="Drawings snap to the nearest open, high, low or close" on={magnet} onToggle={() => setMagnet(!magnet)} />
+              <PrefRow title="Lock drawings" sub="Stop new drawings and editing while you move around the chart" on={locked} onToggle={() => setLocked(!locked)} />
+            </Group>
+          ) : null}
         </>
       )}
-    </Sheet>
+    </WhiteSheet>
   );
 
   const alertSheet = (
@@ -1045,6 +1425,12 @@ export default function AssetDetailScreen({ route, navigation }) {
     />
   );
 
+  // The one "are you sure" step: after Sell / Buy the order sits on the chart with this panel. OK goes on to the journal steps.
+  const posVerb = pos && pos.dir === 'Long' ? 'buy' : 'sell';
+  const posQuestion = !pos ? '' : (!pos.order || pos.order === 'Market')
+    ? `Are you really sure you want to ${posVerb} ${pos.size} ${sizeUnit(a)} of ${sym.replace('/', '')}?`
+    : `Are you really sure you want to place this ${orderName(pos.order, pos.dir)} at ${fmtPrice(sym, pos.entry)}?`;
+
   // Alert panel, position panel, event note and alert toast, floating to the right of the tool rail.
   const floating = (right) => (marker && showMarkers) || toast || pos || alertLine ? (
       <View pointerEvents="box-none" style={{ position: 'absolute', left: 60, right, bottom: 40, gap: 8 }}>
@@ -1059,70 +1445,277 @@ export default function AssetDetailScreen({ route, navigation }) {
           <Row style={{ padding: 12, borderRadius: 10, borderWidth: 2, borderColor: c.text, backgroundColor: c.surface }}>
             <T bold>✓</T><T v="small" style={{ flex: 1 }}>{toast}</T>
             {String(toast).startsWith('Alert created') ? <Button small variant="ghost" label="View alerts" onPress={() => { setFull(false); navigation.navigate('Main', { tab: 'alerts', ts: Date.now() }); }} /> : null}
+            <Pressable onPress={() => setToast(null)} hitSlop={10} accessibilityRole="button" accessibilityLabel="Close message"><Icon name="x" size={16} color={c.muted} /></Pressable>
           </Row>
         ) : null}
         {alertPanelEl}
         {pos && money ? (
-          <Card pad={12} style={{ gap: 10 }}>
-            <Row style={{ justifyContent: 'space-between' }}>
-              <T v="h3">{pos.dir === 'Long' ? 'Buy' : 'Sell'} {sym}</T>
-              <T v="caption" mono muted>Entry {fmtPrice(sym, pos.entry)} · {stamp(pos.time)}</T>
-            </Row>
-            <Row style={{ alignItems: 'flex-start', flexWrap: 'wrap' }} gap={12}>
-              <Field label={`Size (${sizeUnit(a)})`} value={String(pos.size)} onChangeText={(v) => onPosition({ size: v })} keyboardType="decimal-pad" style={{ flexGrow: 0, flexBasis: 110 }} />
-              <Stat label="You risk" style={{ minWidth: 80 }}><T v="h3" mono style={{ color: c.red }}>−{usd(money.risk)}</T><T v="caption" muted>{money.riskPct.toFixed(2)}% of {usd(riskBase)}</T></Stat>
-              <Stat label="You could make" style={{ minWidth: 80 }}><T v="h3" mono style={{ color: c.green }}>+{usd(money.reward)}</T><T v="caption" muted>{money.rr.toFixed(2)} : 1</T></Stat>
-            </Row>
+          <Card pad={12} style={{ gap: 8 }}>
+            <T v="h3">{posQuestion}</T>
+            <View style={{ gap: 2 }}>
+              <T v="caption" mono muted>Entry {fmtPrice(sym, pos.entry)} · Stop loss {fmtPrice(sym, pos.stop)} · Take profit {fmtPrice(sym, pos.target)}</T>
+              <T v="caption" mono muted>Risk −{usd(money.risk)} ({money.riskPct.toFixed(2)}%) · Reward +{usd(money.reward)} · {money.rr.toFixed(2)}R</T>
+            </View>
+            {posWarn ? <T v="caption" style={{ color: c.red }}>{posWarn}</T> : null}
             {money.riskPct > settings.maxRisk + 0.0001 ? <T v="caption" bold>⚠ {money.riskPct.toFixed(2)}% is above your {settings.maxRisk}% per-trade limit.</T> : null}
-            <Row style={{ justifyContent: 'flex-end' }}>
+            <T v="caption" muted>You can still drag the lines on the chart. OK takes you to the next step, where you add your strategy and reasoning before the trade is saved.</T>
+            <Row style={{ justifyContent: 'flex-end' }} gap={8}>
               <Button small variant="ghost" label="Cancel" onPress={() => setPos(null)} />
-              <Button small icon="arrow-right" label="Continue" disabled={!(money.size > 0)} onPress={continueTrade} />
+              <Button small label="OK" disabled={!(money.size > 0) || !!posWarn} onPress={continueTrade} />
             </Row>
           </Card>
         ) : null}
       </View>
     ) : null;
 
-  const tradeSheet = (
-  <Sheet visible={tradePrompt} onClose={() => setTradePrompt(false)} title={`Trade ${sym}`} footer={
-    <Button variant="secondary" label="Cancel" onPress={() => setTradePrompt(false)} />
-  }>
-    <T v="small" muted>Pick a direction, then drag the stop loss or take profit lines.</T>
-    <Row gap={10}>
-      <Button style={{ flex: 1 }} icon="trending-up" label="Buy" onPress={() => chooseTradeDirection('Long')} />
-      <Button style={{ flex: 1 }} variant="secondary" icon="trending-down" label="Sell" onPress={() => chooseTradeDirection('Short')} />
-    </Row>
-  </Sheet>
+  // Dragging the SL or TP line of an open trade on the chart saves the new level on its journal trade.
+  const onOpenPositionEdit = (id, patch) => {
+    const p = myPositions.find((x) => x.id === id);
+    if (!p || !p.tradeId) return;
+    const isSl = 'stop' in patch;
+    const price = isSl ? patch.stop : patch.target;
+    const amt = amountAt(a, p.dir, p.entry, price, p.size);
+    setMoveAsk({ tradeId: p.tradeId, patch, isSl, price, amt });
+  };
+  const confirmMove = () => { if (moveAsk) updateTrade(moveAsk.tradeId, moveAsk.patch); setMoveAsk(null); };
+  // Same white box as the one used when placing a trade, laid over a transparent modal.
+  const moveModal = (
+    <Modal visible={!!moveAsk} transparent animationType="fade" onRequestClose={() => setMoveAsk(null)} supportedOrientations={['portrait', 'landscape']}>
+      {moveAsk ? (
+        <WConfirmOverlay
+          title={`Move ${moveAsk.isSl ? 'stop loss' : 'take profit'} to ${moveAsk.price.toFixed(a.dec)}?`}
+          message={`${moveAsk.amt >= 0 ? 'Profit' : 'Loss'} at this level: ${usd(Math.abs(moveAsk.amt))}`}
+          cancelLabel="No"
+          confirmLabel="Yes, move it"
+          onCancel={() => setMoveAsk(null)}
+          onConfirm={confirmMove}
+        />
+      ) : null}
+    </Modal>
+  );
+  const positionSheet = (
+    <>
+      <PositionSheet position={myPositions.find((x) => x.id === manageId) || null} onClose={() => setManageId(null)} />
+      {moveModal}
+    </>
   );
 
-  // "+" menu: trade entry and the insight cards, which open inside this same sheet.
-  const menuSheet = (
-  <Sheet
-    visible={secOpen}
-    onClose={() => setSecOpen(false)}
-    title={menuTitle}
-    footer={section !== 'home' ? (
-      <Row style={{ justifyContent: 'space-between' }}>
-        <Button variant="ghost" icon="chevron-left" label="Back" onPress={() => setSection('home')} />
-        <Button variant="secondary" label="Close" onPress={() => setSecOpen(false)} />
-      </Row>
-    ) : null}
-  >
-    {section === 'home' ? (
-      <>
-        <Row style={{ flexWrap: 'wrap' }} gap={10}>
-          {MENU.map(([key, title, icon, sub]) => <MenuCard key={key} icon={icon} title={title} sub={sub} inverted={INVERTED.includes(key)} onPress={() => pickMenu(key)} />)}
-        </Row>
-        <MenuCard full inverted={INVERTED.includes('trade')} icon="trending-up" title="Trade entry" sub="Buy or sell with draggable SL and TP" onPress={() => pickMenu('trade')} />
-      </>
-    ) : null}
+  // Trade ticket: symbol and price on top, order types as tabs, then the fields, then Sell / Buy at the bottom.
+  // It is a bottom sheet in the theme colours, laid out like a trading platform's order ticket.
+  const ticketTab = tabOf(tk.tab);
+  const ticketBuy = ticketOrder('Long');
+  const ticketSell = ticketOrder('Short');
+  const ticketMain = ticketTab.dir ? (ticketTab.dir === 'Long' ? ticketBuy : ticketSell) : null;
+  const ticketPreview = (() => {
+    const o = ticketOrder(ticketTab.dir || 'Long');
+    if (o.issue) return null;
+    return positionMoney(a, o, riskBase);
+  })();
+  const ticketIssue = ticketTab.dir ? (ticketMain && ticketMain.issue) : (ticketBuy.issue && ticketSell.issue ? ticketBuy.issue : null);
+  const tickStep = Math.pow(10, -a.dec);
+  const pending = ticketTab.order !== 'Market';
+  const stopLimit = ticketTab.order === 'Stop limit';
+  const tradeSheet = (
+    <Modal visible={tradePrompt} transparent animationType="slide" onRequestClose={() => setTradePrompt(false)} supportedOrientations={['portrait', 'landscape']}>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+        <View style={{ flex: 1, justifyContent: 'flex-end' }}>
+          <Pressable onPress={() => setTradePrompt(false)} accessibilityRole="button" accessibilityLabel="Close trade ticket" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.55)' }} />
+          <View style={{ maxHeight: Math.round(winH * 0.85), backgroundColor: TK.bg, borderTopLeftRadius: 20, borderTopRightRadius: 24, overflow: 'hidden' }}>
+            <View style={{ alignItems: 'center', paddingTop: 8 }}>
+              <View style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: '#CFCFD6' }} />
+            </View>
 
-    {section === 'brief' ? <AIBrief sym={sym} candles={candles} tf={tf} /> : null}
-    {section === 'edge' ? <MyEdge sym={sym} /> : null}
-    {section === 'news' ? <NewsEvents sym={sym} /> : null}
-    {section === 'corr' ? <Correlations sym={sym} /> : null}
-    {section === 'sent' ? <Sentiment /> : null}
-  </Sheet>
+            {/* Symbol and live price */}
+            <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 8, paddingBottom: 2, gap: 10 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: TK.blue, fontSize: 18, fontWeight: '700' }} numberOfLines={1}>{sym.replace('/', '')}</Text>
+                <Text style={{ color: TK.muted, fontSize: 12 }} numberOfLines={1}>{a.name}</Text>
+              </View>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={{ color: a.chg >= 0 ? TK.green : TK.red, fontSize: 16, fontWeight: '700' }}>{hasPx ? fmtPrice(sym, a.price) : '—'}</Text>
+                {Number.isFinite(a.chg) ? <Text style={{ color: a.chg >= 0 ? TK.green : TK.red, fontSize: 11.5, fontWeight: '600' }}>{a.chg >= 0 ? '+' : '−'}{Math.abs(a.chg).toFixed(2)}%</Text> : null}
+              </View>
+              <Pressable onPress={() => setTradePrompt(false)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Close" style={{ width: 32, height: 32, alignItems: 'center', justifyContent: 'center' }}>
+                <Icon name="x" size={18} color={TK.muted} />
+              </Pressable>
+            </View>
+
+            {/* Order types */}
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, borderBottomWidth: 1, borderBottomColor: TK.line }} contentContainerStyle={{ paddingHorizontal: 10 }}>
+              {TICKET_TABS.map((t) => {
+                const on = t.key === tk.tab;
+                return (
+                  <Pressable key={t.key} onPress={() => pickTab(t.key)} accessibilityRole="tab" accessibilityState={{ selected: on }} style={{ height: 40, paddingHorizontal: 8, marginHorizontal: 3, alignItems: 'center', justifyContent: 'center', borderBottomWidth: 2, borderBottomColor: on ? TK.blue : 'transparent' }}>
+                    <Text style={{ color: on ? TK.blue : TK.muted, fontSize: 13.5, fontWeight: on ? '700' : '600' }}>{t.label}</Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 14, gap: 10 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+              <TicketField label="Volume" unit={sizeUnit(a)} value={String(tk.vol)} onChange={setTkField('vol')} onStep={(d) => stepTk('vol', d, lotSpec(a).step, sizeDec(a))} />
+              {toNum(tk.vol) > 0 && Number.isFinite(livePrice()) ? (
+                <T v="caption" muted style={{ marginTop: -4 }}>{`Margin ${usd(marginRequired(a, toNum(tk.vol), livePrice(), settings.leverage))} · Leverage 1:${Number(settings.leverage) > 0 ? Number(settings.leverage) : 100}`}</T>
+              ) : null}
+
+              {pending ? (
+                <TicketField
+                  label={stopLimit ? 'Price (trigger)' : 'Price'}
+                  value={stopLimit ? tk.trig : tk.price}
+                  onChange={setTkField(stopLimit ? 'trig' : 'price')}
+                  onStep={(d) => stepTk(stopLimit ? 'trig' : 'price', d, tickStep, a.dec)}
+                />
+              ) : null}
+              {stopLimit ? (
+                <TicketField label="Stop limit price" value={tk.price} onChange={setTkField('price')} onStep={(d) => stepTk('price', d, tickStep, a.dec)} />
+              ) : null}
+
+              {tk.stops ? (
+                <>
+                  <TicketField label="Stop loss" tint={TK.red} placeholder="Auto" value={tk.sl} onChange={setTkField('sl')} onStep={(d) => stepTk('sl', d, tickStep, a.dec)} />
+                  <TicketField label="Take profit" tint={TK.green} placeholder="Auto" value={tk.tp} onChange={setTkField('tp')} onStep={(d) => stepTk('tp', d, tickStep, a.dec)} />
+                  <Pressable onPress={() => setTk((prev) => ({ ...prev, stops: false, sl: '', tp: '' }))} accessibilityRole="button" style={{ alignSelf: 'flex-start', paddingVertical: 4 }}>
+                    <Text style={{ color: TK.muted, fontSize: 12, fontWeight: '600' }}>Use automatic stop levels</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <Pressable onPress={() => setTk((prev) => ({ ...prev, stops: true }))} accessibilityRole="button" style={({ pressed }) => [{ height: 44, borderRadius: 10, backgroundColor: '#E6EFFB', alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.7 }]}>
+                  <Text style={{ color: TK.blue, fontSize: 14, fontWeight: '600' }}>Add stop levels</Text>
+                </Pressable>
+              )}
+
+              {/* What it risks and could make, in money */}
+              {ticketPreview ? (
+                <View style={{ flexDirection: 'row', gap: 12, paddingVertical: 8, paddingHorizontal: 12, borderRadius: 10, backgroundColor: TK.field, borderWidth: 1, borderColor: TK.line }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: TK.muted, fontSize: 11, fontWeight: '600' }}>You risk</Text>
+                    <Text style={{ color: TK.red, fontSize: 13, fontWeight: '700' }}>−{usd(ticketPreview.risk)}</Text>
+                    <Text style={{ color: TK.muted, fontSize: 10.5 }}>{ticketPreview.riskPct.toFixed(2)}% of {usd(riskBase)}</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: TK.muted, fontSize: 11, fontWeight: '600' }}>You could make</Text>
+                    <Text style={{ color: TK.green, fontSize: 13, fontWeight: '700' }}>+{usd(ticketPreview.reward)}</Text>
+                    <Text style={{ color: TK.muted, fontSize: 10.5 }}>{ticketPreview.rr.toFixed(2)} : 1</Text>
+                  </View>
+                </View>
+              ) : null}
+              {ticketPreview && ticketPreview.riskPct > settings.maxRisk + 0.0001 ? <Text style={{ color: TK.ink, fontSize: 11.5, fontWeight: '700' }}>⚠ {ticketPreview.riskPct.toFixed(2)}% is above your {settings.maxRisk}% per-trade limit.</Text> : null}
+              {ticketIssue ? <Text style={{ color: TK.red, fontSize: 12 }}>{ticketIssue}</Text> : null}
+              <Text style={{ color: TK.muted, fontSize: 11 }}>The order is placed on the chart as lines you can still drag. Press OK there to go on and log the trade.</Text>
+            </ScrollView>
+
+            {/* Sell / Buy, or one button for a pending order */}
+            <View style={{ padding: 14, borderTopWidth: 1, borderTopColor: TK.line, flexDirection: 'row', gap: 10 }}>
+              {pending ? (
+                <Pressable
+                  onPress={() => placeTicket(ticketTab.dir)}
+                  disabled={!!(ticketMain && ticketMain.issue)}
+                  accessibilityRole="button"
+                  style={({ pressed }) => [{ flex: 1, height: 54, borderRadius: 14, backgroundColor: ticketTab.dir === 'Long' ? '#1E7BE6' : '#E5471F', alignItems: 'center', justifyContent: 'center', opacity: ticketMain && ticketMain.issue ? 0.35 : pressed ? 0.85 : 1 }]}
+                >
+                  <Text style={{ color: '#FFFFFF', fontSize: 16.5, fontWeight: '800' }}>Place {ticketTab.label}</Text>
+                </Pressable>
+              ) : (
+                <>
+                  <Pressable
+                    onPress={() => placeTicket('Short')}
+                    disabled={!!ticketSell.issue}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Sell ${sym}`}
+                    style={({ pressed }) => [{ flex: 1, height: 54, borderRadius: 14, backgroundColor: '#E5471F', alignItems: 'center', justifyContent: 'center', opacity: ticketSell.issue ? 0.35 : pressed ? 0.85 : 1 }]}
+                  >
+                    <Text style={{ color: '#FFFFFF', fontSize: 17, fontWeight: '800' }}>Sell</Text>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => placeTicket('Long')}
+                    disabled={!!ticketBuy.issue}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Buy ${sym}`}
+                    style={({ pressed }) => [{ flex: 1, height: 54, borderRadius: 14, backgroundColor: '#1E7BE6', alignItems: 'center', justifyContent: 'center', opacity: ticketBuy.issue ? 0.35 : pressed ? 0.85 : 1 }]}
+                  >
+                    <Text style={{ color: '#FFFFFF', fontSize: 17, fontWeight: '800' }}>Buy</Text>
+                  </Pressable>
+                </>
+              )}
+            </View>
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+
+  // "+" menu: trade entry and the insight cards. It is always white, in dark mode too, so it is its own modal with
+  // fixed colours instead of the themed Sheet. The insight pages open inside the same modal, on a small panel in the
+  // theme colours, so their text stays readable.
+  const menuSheet = (
+  <Modal visible={secOpen} transparent animationType="slide" onRequestClose={() => setSecOpen(false)} supportedOrientations={['portrait', 'landscape']}>
+    <View style={{ flex: 1, justifyContent: 'flex-end' }}>
+      <Pressable onPress={() => setSecOpen(false)} accessibilityRole="button" accessibilityLabel="Close menu" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.55)' }} />
+      <View style={{ maxHeight: Math.round(winH * 0.9), backgroundColor: MENU_WHITE, borderTopLeftRadius: 24, borderTopRightRadius: 24, overflow: 'hidden' }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 18, paddingRight: 6, minHeight: 56, borderBottomWidth: 1, borderBottomColor: MENU_LINE }}>
+          <Text numberOfLines={1} style={{ flex: 1, color: MENU_INK, fontSize: 18, fontWeight: '800' }}>{menuTitle}</Text>
+          <Pressable onPress={() => setSecOpen(false)} accessibilityRole="button" accessibilityLabel="Close" style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
+            <Icon name="x" size={20} color={MENU_INK} />
+          </Pressable>
+        </View>
+        <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24 }} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+          {section === 'home' ? (
+            <View style={{ gap: 20, width: '100%', alignSelf: 'stretch' }}>
+              <Pressable
+                onPress={() => pickMenu('trade')}
+                accessibilityRole="button"
+                accessibilityLabel="Trade entry. Place a buy or sell with draggable stop and target"
+                style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, borderRadius: 20, backgroundColor: MENU_INK }, pressed && { opacity: 0.85 }]}
+              >
+                <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: '#FFFFFF1F', alignItems: 'center', justifyContent: 'center' }}>
+                  <Icon name="trending-up" size={22} color="#FFFFFF" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 16 }}>Trade entry</Text>
+                  <Text style={{ color: '#FFFFFF', opacity: 0.7, fontSize: 12.5 }}>Place a buy or sell with draggable stop and target</Text>
+                </View>
+                <Icon name="chevron-right" size={20} color="#FFFFFF" />
+              </Pressable>
+
+              <View style={{ gap: 10 }}>
+                <Text style={{ color: MENU_MUTED, fontSize: 12, fontWeight: '700', letterSpacing: 0.8 }}>AI TOOLS</Text>
+                <View style={{ borderRadius: 18, borderWidth: 1, borderColor: MENU_LINE, backgroundColor: MENU_SOFT, overflow: 'hidden' }}>
+                  {MENU.map(([key, label, icon, hint], i) => <HubRow key={key} first={i === 0} hue={HUE[key]} icon={icon} title={label} hint={hint} onPress={() => pickMenu(key)} />)}
+                </View>
+              </View>
+
+              <View style={{ gap: 10 }}>
+                <Text style={{ color: MENU_MUTED, fontSize: 12, fontWeight: '700', letterSpacing: 0.8 }}>CHART</Text>
+                <View style={{ borderRadius: 18, borderWidth: 1, borderColor: MENU_LINE, backgroundColor: MENU_SOFT, overflow: 'hidden' }}>
+                  <HubRow first hue="#2F6BFF" icon="bell" title="Price alert" on={!!alertLine} hint={alertLine ? 'Alert line is on the chart' : 'Get notified when price reaches a level'} onPress={() => pickMenu('alert')} />
+                  <HubRow hue="#6B7280" icon="settings" title="Chart settings" hint="Risk, sessions, favourites and display" onPress={() => pickMenu('settings')} />
+                </View>
+              </View>
+            </View>
+          ) : (
+            <View>
+              {section === 'brief' ? <AIBrief sym={sym} candles={candles} tf={tf} /> : null}
+              {section === 'edge' ? <MyEdge sym={sym} /> : null}
+              {section === 'news' ? <NewsEvents sym={sym} /> : null}
+              {section === 'corr' ? <Correlations sym={sym} /> : null}
+              {section === 'sent' ? <Sentiment /> : null}
+            </View>
+          )}
+        </ScrollView>
+        {section !== 'home' ? (
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10, borderTopWidth: 1, borderTopColor: MENU_LINE }}>
+            <Pressable onPress={() => setSection('home')} accessibilityRole="button" accessibilityLabel="Back" style={({ pressed }) => [{ height: 44, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 6 }, pressed && { opacity: 0.6 }]}>
+              <Icon name="chevron-left" size={18} color={MENU_INK} />
+              <Text style={{ color: MENU_INK, fontWeight: '700', fontSize: 14 }}>Back</Text>
+            </Pressable>
+            <Pressable onPress={() => setSecOpen(false)} accessibilityRole="button" accessibilityLabel="Close" style={({ pressed }) => [{ height: 44, paddingHorizontal: 22, borderRadius: 14, backgroundColor: MENU_INK, alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.8 }]}>
+              <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 14 }}>Close</Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
+    </View>
+  </Modal>
   );
 
   // AI chart analysis: a small panel that floats over the chart (drag it by its top bar, shrink it, or close it),
@@ -1141,7 +1734,7 @@ export default function AssetDetailScreen({ route, navigation }) {
         decimals={a.dec}
         live={ana.live}
         onCancel={() => { ana.stop(); setAnaOpen(false); }}
-        onClear={() => { ana.clear(); setAnaOpen(false); }}
+        onClear={() => { ana.clear(); setHistory((h) => h.map((snap) => snap.filter((d) => !d.analysis))); setAnaOpen(false); }}
         onRunAgain={() => ana.startWithCandles(candles)}
         onToggleLive={ana.toggleLive}
       />
@@ -1152,10 +1745,10 @@ export default function AssetDetailScreen({ route, navigation }) {
   const query = symQuery.toUpperCase().replace(/[^A-Z0-9]/g, '');
   const symList = query
     ? assets.filter((x) => `${x.sym}${x.name}`.toUpperCase().replace(/[^A-Z0-9]/g, '').includes(query))
-    : marketList.map((m) => assetBy(m));
+    : [...new Set(marketList)].map((m) => assetBy(m));
   const symbolSheet = (
-    <Sheet tall visible={symOpen} onClose={() => { setSymOpen(false); setSymQuery(''); }} title="Change pair">
-      <Field label="Search" value={symQuery} onChangeText={setSymQuery} placeholder="Symbol or name" autoCapitalize="characters" autoCorrect={false} style={{ flexBasis: 'auto', flexGrow: 0 }} />
+    <WhiteSheet visible={symOpen} onClose={() => { setSymOpen(false); setSymQuery(''); }} title="Change pair">
+      <WField label="Search" value={symQuery} onChangeText={setSymQuery} placeholder="Symbol or name" autoCapitalize="characters" autoCorrect={false} style={{ flexBasis: 'auto', flexGrow: 0 }} />
       <View>
         {symList.map((x, k) => (
           <Pressable
@@ -1163,22 +1756,22 @@ export default function AssetDetailScreen({ route, navigation }) {
             onPress={() => switchSym(x.sym)}
             accessibilityRole="button"
             accessibilityState={{ selected: x.sym === sym }}
-            style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 52, borderTopWidth: k ? 1 : 0, borderTopColor: c.border }, pressed && { opacity: 0.7 }]}
+            style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 52, borderTopWidth: k ? 1 : 0, borderTopColor: W.line }, pressed && { opacity: 0.7 }]}
           >
             <View style={{ flex: 1 }}>
-              <T v="h3">{x.sym}</T>
-              <T v="caption" muted numberOfLines={1}>{x.name}</T>
+              <WText size={15} bold>{x.sym}</WText>
+              <WText size={12} muted numberOfLines={1}>{x.name}</WText>
             </View>
-            {x.sym === sym ? <Icon name="check" size={18} color={c.blue} /> : null}
+            {x.sym === sym ? <Icon name="check" size={18} color={W.ink} /> : null}
           </Pressable>
         ))}
-        {!symList.length ? <T v="small" muted>No market matches your search.</T> : null}
+        {!symList.length ? <WText size={13} muted>No market matches your search.</WText> : null}
       </View>
-    </Sheet>
+    </WhiteSheet>
   );
 
   return (
-    <Frame active="markets">
+    <Frame active="markets" onSelect={(key) => { if (key !== 'markets') navigation.navigate('Main', { tab: key, ts: Date.now() }); }}>
       <View style={{ flex: 1, backgroundColor: c.bg }}>
         {/* Stage: the chart fills this whole area as the background */}
         <View style={{ flex: 1, backgroundColor: c.bg }} onLayout={(e) => setStageH(e.nativeEvent.layout.height)}>
@@ -1261,13 +1854,15 @@ export default function AssetDetailScreen({ route, navigation }) {
       {!full ? alertSheet : null}
 
       {!full ? tradeSheet : null}
+      {!full ? positionSheet : null}
       {!full ? menuSheet : null}
       {!full ? symbolSheet : null}
 
       {/* Full screen: same layout as the normal screen. No side padding, so the chart and prices reach both walls,
           and nothing sits between the header, the buttons and the chart box. */}
-      <Modal visible={full} animationType="fade" onRequestClose={() => (toolsOpen ? setToolsOpen(false) : setFull(false))} supportedOrientations={['portrait', 'landscape']}>
-        <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }}>
+      <Modal visible={full} animationType="fade" onRequestClose={() => (toolsOpen ? setToolsOpen(false) : setFull(false))} supportedOrientations={['portrait', 'landscape']} statusBarTranslucent={landscape}>
+        {full && landscape ? <StatusBar hidden /> : null}
+        <SafeAreaView edges={landscape ? ['left', 'right', 'bottom'] : undefined} style={{ flex: 1, backgroundColor: c.bg }}>
           <View style={{ flex: 1, paddingTop: landscape ? 0 : 12, backgroundColor: c.bg }}>
             {landscape ? null : (
               <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start', paddingHorizontal: 12 }}>
@@ -1297,6 +1892,7 @@ export default function AssetDetailScreen({ route, navigation }) {
           {alertSheet}
           {full ? settingsSheet : null}
           {full ? tradeSheet : null}
+          {full ? positionSheet : null}
           {full ? menuSheet : null}
           {full ? symbolSheet : null}
         </SafeAreaView>
@@ -1315,18 +1911,22 @@ function NewsEvents({ sym }) {
     || words.some((w) => w.length > 2 && String(n.headline || '').toLowerCase().includes(w))).slice(0, 8);
   const events = upcoming.filter((e) => ccys.includes(e.ccy || e.tag) || (e.affects || []).includes(sym)).slice(0, 4);
   return (
-    <View style={{ gap: 8 }}>
+    <View style={{ gap: 10 }}>
       {events.length ? events.map((e) => (
-        <Card key={e.id}><Row><Icon name="calendar" size={16} /><T v="h3" style={{ flex: 1 }}>{e.label}</T><T mono>{e.day} {e.time}</T></Row></Card>
-      )) : <T v="small" muted>No scheduled releases for {sym} in this week's calendar.</T>}
+        <WPanel key={e.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 }}>
+          <Icon name="calendar" size={16} color={W.ink} />
+          <WText size={15} bold style={{ flex: 1 }}>{e.label}</WText>
+          <WText size={13} muted>{e.day} {e.time}</WText>
+        </WPanel>
+      )) : <WText size={13} muted>No scheduled releases for {sym} in this week's calendar.</WText>}
       {items.map((n) => (
-        <Card key={n.id}>
-          <T v="h3">{n.headline}</T>
-          <T v="caption" muted>{n.source}, {n.time}</T>
-          {n.summary ? <T v="small" style={{ marginTop: 8 }}>✦ {n.summary}</T> : null}
-        </Card>
+        <WPanel key={n.id} style={{ gap: 4 }}>
+          <WText size={15} bold>{n.headline}</WText>
+          <WText size={12} muted>{n.source}, {n.time}</WText>
+          {n.summary ? <WText size={13} style={{ marginTop: 6 }}>✦ {n.summary}</WText> : null}
+        </WPanel>
       ))}
-      {!items.length && !loading ? <T v="small" muted>No recent headlines about {sym}.</T> : null}
+      {!items.length && !loading ? <WText size={13} muted>No recent headlines about {sym}.</WText> : null}
     </View>
   );
 }

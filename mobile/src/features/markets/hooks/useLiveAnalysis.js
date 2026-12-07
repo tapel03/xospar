@@ -3,6 +3,9 @@ import { runMarketAnalysis } from '../services/analysisService';
 import { loadAnalysisCandles, refreshAnalysisCandles, subscribeToMarketQuotes } from '../services/marketDataService';
 import { explainMarketAnalysis } from '../services/aiAnalysisService';
 import { createAnalysisShapes } from '../analysis/analysisShapes';
+import { buildHtfContext } from '../analysis/htfZones';
+import { findEntrySignal } from '../analysis/entrySignal';
+import { loadCandles } from './useAssetCandles';
 
 const PROGRESS_STEPS = [
   'Loading market candles',
@@ -11,7 +14,7 @@ const PROGRESS_STEPS = [
   'Identifying market direction',
   'Checking pullbacks',
   'Checking candlestick confirmations',
-  'Calculating trendlines',
+  'Reading weekly and daily bias',
   'Identifying support and resistance',
   'Checking BOS and CHoCH',
   'Calculating confluence',
@@ -91,6 +94,17 @@ export function useLiveAnalysis({
 
       setCandles(loadedCandles);
 
+      // Weekly and daily candles give the bias and the zones; the chart's own timeframe gives the entry.
+      let mtf = null;
+      try {
+        const [weekly, daily] = await Promise.all([
+          timeframe === '1W' ? loadedCandles : loadCandles(symbol, '1W'),
+          timeframe === '1D' ? loadedCandles : loadCandles(symbol, '1D'),
+        ]);
+        mtf = buildHtfContext({ weekly, daily, chart: loadedCandles, label: timeframe, price: loadedCandles[loadedCandles.length - 1].c });
+      } catch { mtf = null; }
+      if (currentRun !== runId.current) return null;
+
       const result = runMarketAnalysis({
         symbol,
         timeframe,
@@ -102,6 +116,9 @@ export function useLiveAnalysis({
           psychologicalStep,
         },
       });
+
+      result.mtf = mtf;
+      result.plan = result.ready ? findEntrySignal(result, loadedCandles, asset?.dec ?? 5) : null;
 
       if (!result.ready) {
         throw new Error(result.reason || 'The chart could not be analysed.');

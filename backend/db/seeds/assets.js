@@ -49,16 +49,16 @@ const COMMODITIES = [
 // [app symbol, name, Twelve Data symbol, decimals]. Index coverage depends on your Twelve Data
 // plan (many need a paid tier). Check each symbol against Twelve Data's /indices list; a symbol
 // the plan can't serve simply reports as unavailable and the rest keep working.
+// [app symbol, name, Twelve Data symbol, decimals, Biquote symbol]. US2000 (Russell 2000) is left out: Biquote does not have it.
 const INDICES = [
-  ['US500', 'S&P 500', 'SPX', 1],
-  ['NAS100', 'Nasdaq 100', 'NDX', 1],
-  ['US30', 'Dow Jones 30', 'DJI', 1],
-  ['US2000', 'Russell 2000', 'RUT', 1],
-  ['GER40', 'DAX 40', 'DAX', 1],
-  ['UK100', 'FTSE 100', 'FTSE', 1],
-  ['FRA40', 'CAC 40', 'CAC', 1],
-  ['JPN225', 'Nikkei 225', 'N225', 1],
-  ['HK50', 'Hang Seng', 'HSI', 1],
+  ['US500', 'S&P 500', 'SPX', 1, 'US500'],
+  ['NAS100', 'Nasdaq 100', 'NDX', 1, 'USTEC'],
+  ['US30', 'Dow Jones 30', 'DJI', 1, 'US30'],
+  ['GER40', 'DAX 40', 'DAX', 1, 'DE30'],
+  ['UK100', 'FTSE 100', 'FTSE', 1, 'UK100'],
+  ['FRA40', 'CAC 40', 'CAC', 1, 'FR40'],
+  ['JPN225', 'Nikkei 225', 'N225', 1, 'JP225'],
+  ['HK50', 'Hang Seng', 'HSI', 1, 'HK50'],
 ];
 
 // ---------- Stocks (unchanged) ----------
@@ -79,12 +79,18 @@ const CRYPTO = [
 ];
 
 const td = (symbol) => ({ provider: 'twelvedata', symbol });
+// Biquote writes pairs without a slash (EURUSD), and a few names differ from ours (WTI is USOIL).
+const bq = (symbol) => ({ provider: 'biquote', symbol });
+const BQ_RENAMES = { WTI: 'USOIL' };
+const bqCode = (sym) => BQ_RENAMES[sym] || sym.replace('/', '');
 
 export const ASSETS = [
-  ...FOREX.map(({ sym, name, dec }) => ({ sym, name, cat: 'Forex', dec, quote: td(sym), candles: [td(sym)] })),
-  { sym: 'DXY', name: 'US Dollar Index', cat: 'Forex', dec: 2, quote: td('DXY'), candles: [td('DXY')] },
-  ...COMMODITIES.map(([sym, name, tdSym, dec]) => ({ sym, name, cat: 'Commodities', dec, quote: td(tdSym), candles: [td(tdSym)] })),
-  ...INDICES.map(([sym, name, tdSym, dec]) => ({ sym, name, cat: 'Indices', dec, quote: td(tdSym), candles: [td(tdSym)] })),
+  // Forex, metals, oil and indices: live prices and 1m to 1D candles from Biquote. Twelve Data is the backup for both,
+  // and the only source of weekly candles (Biquote has none).
+  ...FOREX.map(({ sym, name, dec }) => ({ sym, name, cat: 'Forex', dec, quote: bq(bqCode(sym)), quoteFallback: td(sym), candles: [bq(bqCode(sym)), td(sym)] })),
+  { sym: 'DXY', name: 'US Dollar Index', cat: 'Forex', dec: 2, quote: bq('DXY'), quoteFallback: td('DXY'), candles: [bq('DXY'), td('DXY')] },
+  ...COMMODITIES.map(([sym, name, tdSym, dec]) => ({ sym, name, cat: 'Commodities', dec, quote: bq(bqCode(sym)), quoteFallback: td(tdSym), candles: [bq(bqCode(sym)), td(tdSym)] })),
+  ...INDICES.map(([sym, name, tdSym, dec, bqSym]) => ({ sym, name, cat: 'Indices', dec, quote: bq(bqSym), quoteFallback: td(tdSym), candles: [bq(bqSym), td(tdSym)] })),
   ...STOCKS.map(([sym, name]) => ({
     sym, name, cat: 'Stocks', dec: 2,
     quote: { provider: 'finnhub', symbol: sym },

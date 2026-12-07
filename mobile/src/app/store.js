@@ -45,6 +45,7 @@ const DEFAULT_SETTINGS = {
   maxDailyLoss: 3, maxRisk: 1, maxPositions: 3, maxCorrelated: 2,
   language: 'English', plan: 'Pro', savePasswords: true,
   keepDeletedDays: 30,
+  alertRingSeconds: 10, notifRingSeconds: 5, // longest a sound is allowed to ring, in seconds
 };
 
 const SNAPSHOT_KEY = 'snapshot';
@@ -139,7 +140,7 @@ export function StoreProvider({ children }) {
         if (s.user) setUser(s.user);
         if (s.profile) setProfileState(s.profile);
         if (s.settings) setSettings({ ...DEFAULT_SETTINGS, ...s.settings });
-        if (s.marketList && s.marketList.length) setMarketList(s.marketList);
+        if (s.marketList && s.marketList.length) setMarketList([...new Set(s.marketList)]);
         if (s.trades) { tradesRef.current = s.trades; setTradesState(s.trades); }
         if (s.positions) setPositions(s.positions);
         if (s.account) setAccount(s.account);
@@ -175,7 +176,7 @@ export function StoreProvider({ children }) {
     setUser(me.user || null);
     setProfileState({ ...me.profile });
     setSettings({ ...DEFAULT_SETTINGS, ...me.settings });
-    setMarketList(me.watchlist?.length ? me.watchlist : DEFAULT_MARKETS);
+    setMarketList([...new Set(me.watchlist?.length ? me.watchlist : DEFAULT_MARKETS)]);
     // Newest first by when the trade happened (open trades on top), not by when it was saved.
     const when = (x) => (x.status === 'open' ? Infinity : Number(x.closedAt) || Number(x.openedAt) || Number(x.createdAt) || 0);
     const t = (me.trades || []).map(withTradeLabel).sort((a, b) => when(b) - when(a));
@@ -295,7 +296,8 @@ export function StoreProvider({ children }) {
         refreshAnalytics();
       });
     }
-    const hit = (p) => mode === 'all' || (mode === 'win' && p.pnl > 0) || (mode === 'loss' && p.pnl < 0);
+    // mode can also be one trade's id (or a position id): that closes just that position, same as online.
+    const hit = (p) => mode === 'all' || (mode === 'win' && p.pnl > 0) || (mode === 'loss' && p.pnl < 0) || (mode !== 'win' && mode !== 'loss' && (mode === p.tradeId || mode === p.id));
     const closing = positions.filter(hit);
     if (!closing.length) return undefined;
     const byTrade = Object.fromEntries(closing.filter((p) => p.tradeId).map((p) => [p.tradeId, p]));

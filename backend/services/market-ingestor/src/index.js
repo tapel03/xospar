@@ -2,6 +2,7 @@
 import { createTwelveData } from './adapters/twelvedata.js';
 import { createFinnhub } from './adapters/finnhub.js';
 import { createBinance } from './adapters/binance.js';
+import { createBiquote } from './adapters/biquote.js';
 import { normalizeQuote, assetForProviderSymbol } from './normalize.js';
 import { createFailover } from './failover.js';
 import { ASSETS, assetsByProvider } from '../../../db/seeds/assets.js';
@@ -9,6 +10,7 @@ import { ASSETS, assetsByProvider } from '../../../db/seeds/assets.js';
 /** Build provider clients once; candles and the ingestor share them. */
 export function createProviders(config) {
   return {
+    biquote: createBiquote(config.biquote),
     twelvedata: createTwelveData(config.twelveData),
     finnhub: createFinnhub(config.finnhub, config.ws),
     binance: createBinance(config.binance, config.ws),
@@ -24,8 +26,45 @@ export function startIngestor({ config, providers, bus, logger }) {
     if (quotes.length) failover.tick(provider);
   };
 
-  // ---- Twelve Data: forex + commodities, polled, only for symbols someone is watching
   const td = providers.twelvedata;
+
+  // ---- Biquote: forex, metals, oil and indices. One batched request fetches every asset's price each cycle,
+  // so the whole Markets list has live prices, not only the few somebody is watching.
+  const bq = providers.biquote;
+  const bqAssets = assetsByProvider('biquote');
+  const fallbackOf = new Map(bqAssets.filter((a) => a.quoteFallback).map((a) => [a.sym, a.quoteFallback.symbol]));
+  if (bq?.enabled && bqAssets.length) {
+    stops.push(bq.startPolling({
+      getSymbols: () => bqAssets.map((a) => a.quote.symbol),
+      onUpdate: publishQuotes('biquote'),
+      onError: (err) => { failover.status('biquote', 'error', err.message); logger.warn(`biquote: ${err.message}`); },
+    }));
+    failover.status('biquote', 'connecting');
+    // While Biquote is not answering, the assets someone is watching fall back to Twelve Data.
+    if (td.enabled) {
+      stops.push(failover.watch({
+        primary: 'biquote',
+        start: () => td.startPolling({
+          getSymbols: () => bus.demanded().filter((s) => fallbackOf.has(s)).map((s) => fallbackOf.get(s)),
+          onUpdate: publishQuotes('twelvedata'),
+          onError: (err) => logger.warn(`biquote fallback (twelvedata): ${err.message}`),
+        }),
+        stop: (stopFn) => stopFn(),
+      }));
+    }
+  } else {
+    failover.disabled('biquote', 'BIQUOTE_ENABLED is off');
+    // Biquote switched off: Twelve Data serves these assets, as it did before.
+    if (td.enabled && fallbackOf.size) {
+      stops.push(td.startPolling({
+        getSymbols: () => bus.demanded().filter((s) => fallbackOf.has(s)).map((s) => fallbackOf.get(s)),
+        onUpdate: publishQuotes('twelvedata'),
+        onError: (err) => { failover.status('twelvedata', 'error', err.message); logger.warn(`twelvedata: ${err.message}`); },
+      }));
+    }
+  }
+
+  // ---- Twelve Data: anything still assigned to it, polled, only for symbols someone is watching
   if (td.enabled) {
     const tdSyms = new Map(assetsByProvider('twelvedata').map((a) => [a.sym, a.quote.symbol]));
     stops.push(td.startPolling({

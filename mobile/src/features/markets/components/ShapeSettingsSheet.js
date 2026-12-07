@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { colors as c } from '../../../theme/tokens';
-import { Sheet, T, Row, Segmented, Field, Button, Chip } from '../../../components/ui';
+import { WhiteSheet, W, WText, WLabel, WButton, WChip, WSegmented, WField } from '../../../components/sheet/WhiteSheet';
 import { vpu, sizeDec, sizeUnit, usd } from '../../trading/risk';
 import { Swatches, WIDTHS, DASHES, FILLABLE, POSITIONS } from './ShapeStyleBar';
 
@@ -97,34 +97,43 @@ export default function ShapeSettingsSheet({ visible, onClose, shape, asset, tfs
 
   const toggleTf = (x) => setHidden((h) => (h.includes(x) ? h.filter((y) => y !== x) : [...h, x]));
 
+  const row = { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', gap: 12 };
+  const wrap = { flexDirection: 'row', flexWrap: 'wrap', gap: 6 };
+  const kv = (k, v, color) => (
+    <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 12 }}>
+      <WText size={13} muted>{k}</WText>
+      <WText size={13} bold style={color ? { color } : null}>{v}</WText>
+    </View>
+  );
+
   const inputs = isPos ? (
     <>
-      <Row style={{ alignItems: 'flex-start' }} gap={12}>
-        <Field label="Account size ($)" value={account} onChangeText={setAccount} keyboardType="decimal-pad" />
-        <Field label="Risk (%)" value={risk} onChangeText={setRisk} keyboardType="decimal-pad" />
-      </Row>
-      <Field label="Entry price" value={entry} onChangeText={setEntry} keyboardType="decimal-pad" style={FS} />
-      <Row style={{ alignItems: 'flex-start' }} gap={12}>
-        <Field label="Target price" value={target} onChangeText={setTarget} keyboardType="decimal-pad" hint={posOk ? `${Math.round(Math.abs(t - e) / tick)} points` : undefined} />
-        <Field label="Stop price" value={stop} onChangeText={setStop} keyboardType="decimal-pad" hint={posOk ? `${Math.round(dist / tick)} points` : undefined} />
-      </Row>
-      <View style={{ padding: 12, borderRadius: 12, borderWidth: 1, borderColor: c.border, backgroundColor: c.elevated, gap: 6 }}>
-        <Row style={{ justifyContent: 'space-between' }}><T v="small" muted>Lot size</T><T v="small" mono>{lot > 0 ? `${lot.toFixed(sizeDec(a))} ${sizeUnit(a)}` : '—'}</T></Row>
-        <Row style={{ justifyContent: 'space-between' }}><T v="small" muted>You risk</T><T v="small" mono style={{ color: c.red }}>{posOk ? `−${usd(riskMoney)}` : '—'}</T></Row>
-        <Row style={{ justifyContent: 'space-between' }}><T v="small" muted>You could make</T><T v="small" mono style={{ color: c.green }}>{lot > 0 ? `+${usd(rewardMoney)}` : '—'}</T></Row>
-        <Row style={{ justifyContent: 'space-between' }}><T v="small" muted>Reward : risk</T><T v="small" mono>{rr > 0 ? `${rr.toFixed(2)} : 1` : '—'}</T></Row>
+      <View style={row}>
+        <WField label="Account size ($)" value={account} onChangeText={setAccount} keyboardType="decimal-pad" />
+        <WField label="Risk (%)" value={risk} onChangeText={setRisk} keyboardType="decimal-pad" />
+      </View>
+      <WField label="Entry price" value={entry} onChangeText={setEntry} keyboardType="decimal-pad" style={FS} />
+      <View style={row}>
+        <WField label="Target price" value={target} onChangeText={setTarget} keyboardType="decimal-pad" hint={posOk ? `${Math.round(Math.abs(t - e) / tick)} points` : undefined} />
+        <WField label="Stop price" value={stop} onChangeText={setStop} keyboardType="decimal-pad" hint={posOk ? `${Math.round(dist / tick)} points` : undefined} />
+      </View>
+      <View style={{ padding: 14, borderRadius: 16, borderWidth: 1, borderColor: W.line, backgroundColor: W.soft, gap: 8 }}>
+        {kv('Lot size', lot > 0 ? `${lot.toFixed(sizeDec(a))} ${sizeUnit(a)}` : '—')}
+        {kv('You risk', posOk ? `−${usd(riskMoney)}` : '—', W.red)}
+        {kv('You could make', lot > 0 ? `+${usd(rewardMoney)}` : '—', '#1E8E3E')}
+        {kv('Reward : risk', rr > 0 ? `${rr.toFixed(2)} : 1` : '—')}
       </View>
     </>
   ) : kind === 'text' ? (
-    <Field label="Text" value={note} onChangeText={setNote} style={FS} />
+    <WField label="Text" value={note} onChangeText={setNote} style={FS} />
   ) : NO_PRICE.includes(kind) ? (
-    <T small muted>This drawing has no price to type in. Move it by dragging it on the chart.</T>
+    <WText size={13} muted>This drawing has no price to type in. Move it by dragging it on the chart.</WText>
   ) : (
     <>
       {prices.map((v, k) => (
-        <Field key={k} label={pts.length === 1 ? 'Price' : `Point ${k + 1} price`} value={v} onChangeText={(x) => setPrices((p) => p.map((o, m) => (m === k ? x : o)))} keyboardType="decimal-pad" style={FS} />
+        <WField key={k} label={pts.length === 1 ? 'Price' : `Point ${k + 1} price`} value={v} onChangeText={(x) => setPrices((p) => p.map((o, m) => (m === k ? x : o)))} keyboardType="decimal-pad" style={FS} />
       ))}
-      {pts.length > 6 ? <T v="caption" muted>Only the first 6 points are listed.</T> : null}
+      {pts.length > 6 ? <WText size={12} muted>Only the first 6 points are listed.</WText> : null}
     </>
   );
 
@@ -132,68 +141,67 @@ export default function ShapeSettingsSheet({ visible, onClose, shape, asset, tfs
     <>
       {isPos ? (
         <>
-          <View style={{ gap: 8 }}><T v="label">Target colour</T><Swatches value={val('targetColor', c.green)} onPick={(hex) => setStyle({ targetColor: hex })} /></View>
-          <View style={{ gap: 8 }}><T v="label">Stop colour</T><Swatches value={val('stopColor', c.red)} onPick={(hex) => setStyle({ stopColor: hex })} /></View>
+          <View style={{ gap: 8 }}><WLabel>Target colour</WLabel><Swatches white value={val('targetColor', c.green)} onPick={(hex) => setStyle({ targetColor: hex })} /></View>
+          <View style={{ gap: 8 }}><WLabel>Stop colour</WLabel><Swatches white value={val('stopColor', c.red)} onPick={(hex) => setStyle({ stopColor: hex })} /></View>
         </>
       ) : kind !== 'text' ? (
-        <View style={{ gap: 8 }}><T v="label">Line colour</T><Swatches value={val('color', c.lavender)} onPick={(hex) => setStyle({ color: hex })} /></View>
+        <View style={{ gap: 8 }}><WLabel>Line colour</WLabel><Swatches white value={val('color', c.lavender)} onPick={(hex) => setStyle({ color: hex })} /></View>
       ) : null}
       {fillable ? (
         <View style={{ gap: 8 }}>
-          <T v="label">Fill colour</T>
-          <Swatches value={val('fillColor', val('color', c.lavender))} onPick={(hex) => setStyle({ fillColor: hex, fillOn: true })} none noneOn={fillOff} onNone={() => setStyle({ fillOn: false })} />
+          <WLabel>Fill colour</WLabel>
+          <Swatches white value={val('fillColor', val('color', c.lavender))} onPick={(hex) => setStyle({ fillColor: hex, fillOn: true })} none noneOn={fillOff} onNone={() => setStyle({ fillOn: false })} />
         </View>
       ) : null}
       {kind !== 'text' ? (
         <>
           <View style={{ gap: 8 }}>
-            <T v="label">Line width</T>
-            <Row style={{ flexWrap: 'wrap' }} gap={6}>{WIDTHS.map((x) => <Chip key={x} label={`${x}px`} on={Math.round(val('width', 1.75)) === x} onPress={() => setStyle({ width: x })} />)}</Row>
+            <WLabel>Line width</WLabel>
+            <View style={wrap}>{WIDTHS.map((x) => <WChip key={x} label={`${x}px`} on={Math.round(val('width', 1.75)) === x} onPress={() => setStyle({ width: x })} />)}</View>
           </View>
           <View style={{ gap: 8 }}>
-            <T v="label">Line style</T>
-            <Row style={{ flexWrap: 'wrap' }} gap={6}>{DASHES.map(([k, l]) => <Chip key={k} label={l} on={val('dash', 'solid') === k} onPress={() => setStyle({ dash: k })} />)}</Row>
+            <WLabel>Line style</WLabel>
+            <View style={wrap}>{DASHES.map(([k, l]) => <WChip key={k} label={l} on={val('dash', 'solid') === k} onPress={() => setStyle({ dash: k })} />)}</View>
           </View>
         </>
       ) : null}
-      {kind !== 'text' ? <Field label="Text on the drawing (optional)" value={note} onChangeText={setNote} style={FS} /> : null}
+      {kind !== 'text' ? <WField label="Text on the drawing (optional)" value={note} onChangeText={setNote} style={FS} /> : null}
     </>
   );
 
   const visibility = (
     <View style={{ gap: 8 }}>
-      <T v="label">Show this drawing on</T>
-      <Row style={{ flexWrap: 'wrap' }} gap={6}>
-        {tfs.map((x) => <Chip key={x} label={x} on={!hidden.includes(x)} onPress={() => toggleTf(x)} />)}
-      </Row>
-      <T v="caption" muted>Turn a timeframe off to hide the drawing there. It stays saved and comes back when you switch to a timeframe that is on.</T>
+      <WLabel>Show this drawing on</WLabel>
+      <View style={wrap}>
+        {tfs.map((x) => <WChip key={x} label={x} on={!hidden.includes(x)} onPress={() => toggleTf(x)} />)}
+      </View>
+      <WText size={12} muted>Turn a timeframe off to hide the drawing there. It stays saved and comes back when you switch to a timeframe that is on.</WText>
     </View>
   );
 
   return (
-    <Sheet
-      tall
+    <WhiteSheet
       visible={visible}
       onClose={onClose}
       title={shape.label || 'Drawing'}
       footer={(
-        <View style={{ gap: 8 }}>
-          {err ? <T v="small" bold>⚠  {err}</T> : null}
-          <Row style={{ justifyContent: 'space-between' }}>
-            <Row gap={6}>
-              <Button small variant="ghost" icon="trash-2" label="Delete" onPress={() => { onDelete(); onClose(); }} />
-              {onAlert ? <Button small variant="secondary" icon="bell" label="Alert" onPress={onAlert} /> : null}
-            </Row>
-            <Row gap={6}>
-              <Button variant="ghost" label="Cancel" onPress={onClose} />
-              <Button label="Ok" onPress={ok} />
-            </Row>
-          </Row>
+        <View style={{ gap: 10 }}>
+          {err ? <WText size={13} bold style={{ color: W.red }}>{err}</WText> : null}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <WButton variant="ghost" label="Delete" onPress={() => { onDelete(); onClose(); }} style={{ paddingHorizontal: 14 }} />
+              {onAlert ? <WButton variant="secondary" label="Alert" onPress={onAlert} style={{ paddingHorizontal: 16 }} /> : null}
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <WButton variant="ghost" label="Cancel" onPress={onClose} />
+              <WButton label="Ok" onPress={ok} />
+            </View>
+          </View>
         </View>
       )}
     >
-      <Segmented options={TABS} value={tab} onChange={(x) => { setTab(x); setErr(''); }} />
+      <WSegmented options={TABS} value={tab} onChange={(x) => { setTab(x); setErr(''); }} />
       {tab === 'Inputs' ? inputs : tab === 'Style' ? style : visibility}
-    </Sheet>
+    </WhiteSheet>
   );
 }

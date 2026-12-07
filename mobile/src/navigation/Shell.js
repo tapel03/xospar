@@ -19,6 +19,7 @@ import EconomicsScreen from '../features/economics/screens/EconomicsScreen';
 import CorrelationScreen from '../features/markets/screens/CorrelationScreen';
 import SettingsScreen from '../features/more/screens/SettingsScreen';
 import MoreScreen from '../features/more/screens/MoreScreen';
+import { getLastOpenAsset } from '../features/markets/screens/AssetDetailScreen';
 
 const SCREENS = {
   overview: OverviewScreen, markets: MarketsScreen, journal: JournalScreen, mentor: MentorScreen,
@@ -41,7 +42,13 @@ export default function Shell({ route, navigation }) {
     if (!next || next === tabRef.current) return;
     history.current.push(tabRef.current);
     setTab(next);
-  }, []);
+    // An asset you opened stays open until you press its back arrow. Coming back to Markets from another tab
+    // reopens it (the Markets list stays underneath, so the back arrow still leads to the list).
+    if (next === 'markets') {
+      const sym = getLastOpenAsset();
+      if (sym) navigation.navigate('AssetDetail', { sym });
+    }
+  }, [navigation]);
 
   useEffect(() => { if (route.params?.tab) select(route.params.tab); }, [route.params?.tab, route.params?.ts]);
 

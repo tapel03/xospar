@@ -15,6 +15,7 @@ export const approxBytes = (b64) => (b64 ? Math.floor((b64.length * 3) / 4) - (b
 
 /** @returns {Promise<string>} the file's content as base64 (no data: prefix) */
 export async function readAsBase64(uri) {
+  if (/^data:/.test(uri)) return uri.split(',')[1] || '';   // a picture pasted from the clipboard
   if (Platform.OS === 'web') {
     const blob = await (await fetch(uri)).blob();
     return new Promise((resolve, reject) => {

@@ -2,14 +2,19 @@
 // marks structure by hand: the previous high or low as a box from its swing to the candle that broke it, grey boxes
 // for support and resistance that are still holding, and a box for each break of structure.
 // There are no trendlines and no dotted horizontal lines.
+// The wide bands are the weekly and daily zones (grey = resistance, blue = support), drawn across the chart.
+import { timeMs } from './htfZones';
 
 let nextShapeId = 1;
-const createId = () => { nextShapeId += 1; return `market-analysis-${nextShapeId}`; };
+const SESSION = Math.random().toString(36).slice(2, 7); // new for every app start, so ids never repeat saved ones
+const createId = () => { nextShapeId += 1; return `market-analysis-${SESSION}-${nextShapeId}`; };
 
 const GREEN = '#2EBD85';
 const RED = '#F6465D';
 const GREY = '#9AA4B2';
 const WHITE = '#FFFFFF';
+const BLUE = '#2F6FED';
+const NAMES = { HH: 'Higher High', HL: 'Higher Low', LH: 'Lower High', LL: 'Lower Low' };
 
 function textShape(point, text, stage, color = WHITE) {
   return {
@@ -45,47 +50,46 @@ export function createAnalysisShapes(analysis, candles) {
 
   const shapes = [];
   const add = (s) => { if (s) shapes.push(s); };
-
+  const idxOf = (k) => (Number.isFinite(candles[k].i) ? candles[k].i : k);
+  const first = idxOf(0);
   const last = candles[candles.length - 1];
   const lastI = Number.isFinite(last.i) ? last.i : candles.length - 1;
-  const rightEdge = lastI + 4;
-  // How thick a level box is: a fraction of the usual candle range, never a hairline.
-  const band = Math.max((analysis.atr || 0) * 0.2, (analysis.currentPrice || last.c) * 0.0003);
-  const candleAt = (idx) => candles.find((cd, k) => (Number.isFinite(cd.i) ? cd.i : k) === idx);
+  const atr = analysis.atr || (analysis.currentPrice || last.c) * 0.002;
+  const off = atr * 0.7;   // how far a label sits from its candle
 
-  // Step 2 and 3: HH / HL / LH / LL labels on the swings.
-  for (const point of analysis.labels || []) add(textShape(point, point.label, 'structure', point.label === 'HH' || point.label === 'HL' ? GREEN : RED));
-
-  const highs = (analysis.swings?.highs || []).slice(-5);
-  const lows = (analysis.swings?.lows || []).slice(-5);
-
-  // Previous highs and lows. Broken: a white box from the swing to the candle that closed through it (like the
-  // HIGH and HH boxes in a trend guide). Still holding: a grey box running on to the right as resistance or support.
-  const levelBox = (pt, dir) => {
-    const brokeAt = breakIndex(candles, pt.index, pt.price, dir);
-    if (brokeAt != null) {
-      add(box({ i1: pt.index, i2: brokeAt, top: pt.price + band, bottom: pt.price - band, color: WHITE, fill: 0.1, stage: 'structure' }));
-    } else {
-      add(box({ i1: pt.index, i2: rightEdge, top: pt.price + band, bottom: pt.price - band, color: GREY, fill: 0.22, stage: 'levels' }));
-      add(textShape({ index: pt.index, price: dir === 'up' ? pt.price + band * 2.2 : pt.price - band * 2.2 }, dir === 'up' ? 'RESISTANCE' : 'SUPPORT', 'levels', GREY));
+  // Weekly and daily zones: wide bands from where they began to the right edge, like the marked-up reference charts.
+  for (const z of analysis.mtf?.zones || []) {
+    let i1 = first;
+    if (Number.isFinite(z.fromTime)) {
+      const k = candles.findIndex((cd) => { const t = timeMs(cd.time); return t != null && t >= z.fromTime; });
+      if (k >= 0) i1 = idxOf(k);
     }
-  };
-  highs.forEach((pt) => levelBox(pt, 'up'));
-  lows.forEach((pt) => levelBox(pt, 'down'));
-
-  // Step 6: candlestick confirmations.
-  for (const pattern of analysis.candlestickPatterns || []) {
-    add(textShape({ index: pattern.index, price: pattern.price }, pattern.type.replace(/_/g, ' ').toUpperCase(), 'candlesticks'));
+    const res = z.kind === 'resistance';
+    add(box({ i1, i2: lastI + 30, top: z.top, bottom: z.bottom, color: res ? GREY : BLUE, fill: res ? 0.24 : 0.28, stage: 'levels', width: 1 }));
+    add(textShape({ index: Math.max(first, lastI - 8), price: res ? z.top + off : z.bottom - off }, `${res ? 'Resistance' : 'Support'} Zone (${z.tf})`, 'levels', res ? GREY : '#6EA0FF'));
   }
 
-  // Step 9: BOS and CHoCH, a box from the swing that was broken to the candle that broke it.
-  for (const event of analysis.events || []) {
+  // HH / HL / LH / LL on the last swings, in words, above highs and below lows.
+  const pts = (analysis.labels || []).slice(-8);
+  for (const point of pts) {
+    const up = point.type === 'high';
+    const good = point.label === 'HH' || point.label === 'HL';
+    add(textShape({ index: point.index, price: up ? point.price + off : point.price - off }, NAMES[point.label] || point.label, 'structure', good ? GREEN : RED));
+  }
+
+  // The latest break of structure: one box from the swing that broke to the candle that broke it.
+  const event = (analysis.events || [])[0];
+  if (event) {
     const swing = [...(analysis.swings?.highs || []), ...(analysis.swings?.lows || [])].find((p) => p.price === event.level);
-    const from = swing ? swing.index : Math.max(0, event.index - 10);
+    const from = swing ? swing.index : Math.max(first, event.index - 10);
     const col = event.direction === 'bullish' ? GREEN : RED;
-    add(box({ i1: from, i2: event.index, top: event.level + band, bottom: event.level - band, color: col, fill: 0.2, stage: 'events', width: 1.4 }));
-    add(textShape({ index: Math.round((from + event.index) / 2), price: event.direction === 'bullish' ? event.level + band * 2.4 : event.level - band * 2.4 }, event.type.toUpperCase(), 'events', col));
+    add(box({ i1: from, i2: event.index, top: event.level + atr * 0.12, bottom: event.level - atr * 0.12, color: col, fill: 0.25, stage: 'events', width: 1.4 }));
+    add(textShape({ index: Math.round((from + event.index) / 2), price: event.direction === 'bullish' ? event.level + off : event.level - off }, event.type.toUpperCase(), 'events', col));
   }
+
+  // Only the newest candle pattern, and only if it just formed.
+  const pattern = [...(analysis.candlestickPatterns || [])].filter((p) => p.index >= analysis.currentIndex - 2).pop();
+  if (pattern) add(textShape({ index: pattern.index, price: pattern.price }, pattern.type.replace(/_/g, ' ').toUpperCase(), 'candlesticks'));
 
   return shapes;
 }

@@ -13,7 +13,9 @@ export const FILLABLE = ['rect', 'triangle', 'ellipse', 'parallel', 'regression'
 export const POSITIONS = ['long', 'short', 'rr'];
 
 /** A row of colour dots. none: adds a "no colour" dot first (used for fill). */
-export function Swatches({ value, onPick, none, noneOn, onNone }) {
+export function Swatches({ value, onPick, none, noneOn, onNone, white }) {
+  const ring = white ? '#0B0B0F' : c.text;
+  const edge = white ? '#E5E7EB' : c.borderStrong;
   return (
     <Row style={{ flexWrap: 'wrap' }} gap={8}>
       {none ? (
@@ -21,9 +23,9 @@ export function Swatches({ value, onPick, none, noneOn, onNone }) {
           onPress={onNone}
           accessibilityRole="button"
           accessibilityLabel="No fill"
-          style={{ width: 30, height: 30, borderRadius: 15, borderWidth: noneOn ? 3 : 1, borderColor: noneOn ? c.text : c.borderStrong, alignItems: 'center', justifyContent: 'center' }}
+          style={{ width: 30, height: 30, borderRadius: 15, borderWidth: noneOn ? 3 : 1, borderColor: noneOn ? ring : edge, alignItems: 'center', justifyContent: 'center' }}
         >
-          <Icon name="slash" size={14} color={c.muted} />
+          <Icon name="slash" size={14} color={white ? '#6B7280' : c.muted} />
         </Pressable>
       ) : null}
       {SWATCHES.map((hex) => {
@@ -34,7 +36,7 @@ export function Swatches({ value, onPick, none, noneOn, onNone }) {
             onPress={() => onPick(hex)}
             accessibilityRole="button"
             accessibilityLabel={`Colour ${hex}`}
-            style={{ width: 30, height: 30, borderRadius: 15, backgroundColor: hex, borderWidth: on ? 3 : 1, borderColor: on ? c.text : c.borderStrong }}
+            style={{ width: 30, height: 30, borderRadius: 15, backgroundColor: hex, borderWidth: on ? 3 : 1, borderColor: on ? ring : edge }}
           />
         );
       })}

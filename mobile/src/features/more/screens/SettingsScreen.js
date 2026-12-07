@@ -8,6 +8,7 @@ import { Screen, PageTitle, T, Card, Row, Segmented, Toggle, Badge, Button, Icon
 import Dropdown from '../../../components/ui/Dropdown';
 import Avatar from '../../../components/ui/Avatar';
 import { useStore } from '../../../app/store';
+import { playSound, stopSound, onRingingChange, RING_OPTIONS, ringLabel, ringSeconds } from '../../../services/alertSound';
 import { featureFlags } from '../../../app/config';
 import { priceSocket } from '../../../services/socket/PriceSocket';
 import { endSession, forgetSignIn } from '../../../services/authState';
@@ -164,10 +165,15 @@ function keepSound(uri, name) {
  * Lets the user choose a sound file from the device for alerts or notifications.
  * nameKey / uriKey are the setting names that hold the file name and where the copy is kept.
  */
-function SoundRow({ title, nameKey, uriKey }) {
+function SoundRow({ title, nameKey, uriKey, ringKey, ringDefault }) {
   const { settings, setSetting } = useStore();
   const [msg, setMsg] = useState('');
+  const [ringing, setRinging] = useState(false);
+  useEffect(() => onRingingChange(setRinging), []);
+  useEffect(() => stopSound, []);
   const name = settings[nameKey];
+  const secs = ringSeconds(settings, ringKey, ringDefault);
+  const test = () => { if (ringing) { stopSound(); return; } playSound({ uri: settings[uriKey], maxSeconds: secs }); };
 
   const pick = async () => {
     setMsg('');
@@ -191,7 +197,10 @@ function SoundRow({ title, nameKey, uriKey }) {
       <Row style={{ flexWrap: 'wrap' }} gap={8}>
         <Button small variant="secondary" icon="music" label={name ? 'Change sound' : 'Choose from device'} onPress={pick} />
         {name ? <Button small variant="ghost" icon="rotate-ccw" label="Use default" onPress={clear} /> : null}
+        <Button small variant="ghost" icon={ringing ? 'square' : 'play'} label={ringing ? 'Stop' : 'Play'} onPress={test} />
       </Row>
+      <T v="small" muted style={{ marginTop: 4 }}>Rings for at most</T>
+      <Segmented scroll options={RING_OPTIONS.map(ringLabel)} value={ringLabel(secs)} onChange={(x) => setSetting(ringKey, RING_OPTIONS.find((s) => ringLabel(s) === x))} />
       {msg ? <T v="caption" bold>⚠  {msg}</T> : null}
     </View>
   );
@@ -249,7 +258,7 @@ export default function SettingsScreen() {
   // Turning on Live asks first, because orders then reach real-money accounts.
   const changeExecMode = (v) => {
     if (v !== 'Live' || Platform.OS === 'web') { setSetting('execMode', v); return; }
-    Alert.alert('Allow live trading?', 'Orders you confirm will be sent to your live MetaTrader accounts with real money. Test on a demo account first.', [
+    Alert.alert('Allow live trading?', 'Orders you confirm will be sent to your live MetaTrader accounts with real money. Start with a demo account.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Allow live', style: 'destructive', onPress: () => setSetting('execMode', 'Live') },
     ]);
@@ -510,10 +519,10 @@ export default function SettingsScreen() {
           <Toggle label="News alerts" value={st2.newsAlerts} onChange={(v) => setSetting('newsAlerts', v)} />
           <Toggle label="Event alerts" value={st2.eventAlerts} onChange={(v) => setSetting('eventAlerts', v)} />
         </Sub>
-        <Sub title="Sounds" note="Choose your own sound from your device (mp3, wav, m4a and other audio files).">
-          <SoundRow title="Alert sound" nameKey="alertSoundName" uriKey="alertSoundUri" />
-          <SoundRow title="Notification sound" nameKey="notifSoundName" uriKey="notifSoundUri" />
-          <Disclaimer>The sound plays while the app is open. Sounds for push messages that arrive while the app is closed are set by your phone's own system settings.</Disclaimer>
+        <Sub title="Sounds" note="Choose your own sound from your phone (mp3, wav, m4a and other audio files) and how long it may ring.">
+          <SoundRow title="Alert sound" nameKey="alertSoundName" uriKey="alertSoundUri" ringKey="alertRingSeconds" ringDefault={10} />
+          <SoundRow title="Notification sound" nameKey="notifSoundName" uriKey="notifSoundUri" ringKey="notifRingSeconds" ringDefault={5} />
+          <Disclaimer>Sounds repeat until the time you set, then stop by themselves. They play while the app is open. Sounds for push messages that arrive while the app is closed are set by your phone's own system settings.</Disclaimer>
         </Sub>
         <Sub title="Delivery" note="Lowest severity that reaches you, per channel">
           {[['In-app', 'Low'], ['Push', 'Medium'], ['Sound', 'High'], ['Email', 'High']].map(([ch, lvl]) => <SeverityRow key={ch} label={ch} initial={lvl} />)}

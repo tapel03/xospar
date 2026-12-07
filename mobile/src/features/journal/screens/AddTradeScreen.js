@@ -1,10 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { View, Pressable, Image } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { colors as c } from '../../../theme/tokens';
 import { Frame } from '../../../navigation/Frame';
-import { Screen, PageTitle, T, Card, Row, Chip, Segmented, Field, Button, Icon, Sheet, Disclaimer, Stat } from '../../../components/ui';
-import { KV } from '../../../components/domain';
+import { Screen, PageTitle, Button, Icon } from '../../../components/ui';
+import { WhiteSheet, W, WText, WLabel, WButton, WChipGroup, WSegmented, WField, WCard, WStat, WKV, WWarn } from '../../../components/sheet/WhiteSheet';
 import { assets, assetBy, fmtPrice } from '../../../data/assets';
 import { allSetups } from '../../../data/setups';
 import { riskBaseOf, riskLimitFor, vpu } from '../../trading/risk';
@@ -92,7 +91,9 @@ export default function AddTradeScreen({ route, navigation }) {
   useEffect(() => {
     if (Number.isFinite(livePx) && !f.entry) setF((p) => (p.entry ? p : { ...p, ...makeTicket(p.asset, p.dir, riskLimitFor(settings, strategies, p.strategy), {}, p.riskUnit, base) }));
   }, [livePx, f.entry]);   // eslint-disable-line react-hooks/exhaustive-deps
-  const [stage, setStage] = useState('entry'); // entry | strategy | reason | chart | conflict | result
+  // Opened from a chart with the order already set: the entry step is skipped, the ticket starts at the strategy.
+  const hasDraft = !!(init.asset && init.entry && init.stop && init.target);
+  const [stage, setStage] = useState(() => (hasDraft ? (strategies.length === 1 && strategies[0].setups.length === 1 ? 'reason' : 'strategy') : 'entry')); // entry | strategy | reason | chart | conflict | result
   const [open, setOpen] = useState(true);
   const [conflict, setConflict] = useState([]);
   const [reason, setReason] = useState('');
@@ -110,10 +111,11 @@ export default function AddTradeScreen({ route, navigation }) {
   const stratName = skipStrategy ? strat.name : f.strategy;
   const limit = riskLimitFor(settings, strategies, stratName); // this strategy's own per-trade limit, or the one in Settings
   const setupName = skipStrategy ? strat.setups[0] : f.setup;
-  const steps = ['entry', ...(skipStrategy ? [] : ['strategy']), 'reason', 'chart'];
+  const steps = [...(hasDraft ? [] : ['entry']), ...(skipStrategy ? [] : ['strategy']), 'reason', 'chart'];
   const idx = steps.indexOf(stage);
   const next = () => setStage(steps[idx + 1]);
-  const back = () => setStage(steps[idx - 1]);
+  const firstStage = steps[0];
+  const back = () => { if (idx <= 0) { leave(() => navigation.goBack()); return; } setStage(steps[idx - 1]); };
 
   const k = calc(f, base);
   const errs = ticketErrors(f);
@@ -231,101 +233,89 @@ export default function AddTradeScreen({ route, navigation }) {
 
   const onClose = () => {
     if (stage === 'result' && result && result.ok) { goJournal(); return; }
-    if (stage === 'result') setStage('entry');
+    if (stage === 'result') { setStage(firstStage); return; }
+    if (hasDraft) { leave(() => navigation.goBack()); return; }
     setOpen(false);
   };
 
   /* ---------- stage content ---------- */
-  const warnBox = (lines) => (
-    <View style={{ padding: 12, borderRadius: 12, borderWidth: 2, borderColor: c.text, gap: 6 }}>
-      {lines.map((x, i) => <T key={i} small>⚠  {x}</T>)}
-    </View>
-  );
-
-  const chipGroup = (label, options, value, onPress) => (
-    <View style={{ gap: 8 }}>
-      <T v="label">{label}</T>
-      <Row style={{ flexWrap: 'wrap' }} gap={6}>{options.map((o) => <Chip key={o} label={o} on={value === o} onPress={() => onPress(o)} />)}</Row>
-    </View>
-  );
+  // Every step is a white sheet of the same height, with the same fonts, controls and footer layout.
+  const marketChoices = [...new Set([...(marketList || []), f.asset])].filter((sym) => assets.some((x) => x.sym === sym)).slice(0, 12);
+  const row = { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', gap: 12 };
 
   const entryBody = (
     <>
-      <Row style={{ justifyContent: 'space-between', alignItems: 'flex-start' }} gap={12}>
-        <View style={{ flexShrink: 1 }}>
-          <T v="label" muted>Market</T>
-          <T v="h2" mono>{f.asset}</T>
-          <T v="caption" muted>{a.name} · now {fmtPrice(f.asset, a.price)}</T>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+        <View style={{ flexShrink: 1, gap: 2 }}>
+          <WText size={12} muted bold>Market</WText>
+          <WText size={20} bold>{f.asset}</WText>
+          <WText size={12} muted>{a.name} · now {fmtPrice(f.asset, a.price)}</WText>
         </View>
         <View style={{ gap: 6, alignItems: 'flex-end' }}>
-          <T v="label" muted>Direction</T>
-          <Segmented options={['Buy', 'Sell']} value={buy ? 'Buy' : 'Sell'} onChange={(v) => changeDir(v === 'Buy' ? 'Long' : 'Short')} />
+          <WText size={12} muted bold>Direction</WText>
+          <WSegmented options={['Buy', 'Sell']} value={buy ? 'Buy' : 'Sell'} onChange={(v) => changeDir(v === 'Buy' ? 'Long' : 'Short')} />
         </View>
-      </Row>
+      </View>
 
-      {!lockedAsset ? (
-        <View style={{ gap: 8 }}>
-          <T v="label">Change market</T>
-          <Row style={{ flexWrap: 'wrap' }} gap={6}>{[...new Set([...(marketList || []), f.asset])].filter((sym) => assets.some((x) => x.sym === sym)).slice(0, 12).map((sym) => <Chip key={sym} label={sym} on={f.asset === sym} onPress={() => pickAsset(sym)} />)}</Row>
-        </View>
-      ) : null}
+      {!lockedAsset ? <WChipGroup label="Change market" options={marketChoices} value={f.asset} onChange={pickAsset} /> : null}
 
-      <Row style={{ flexWrap: 'wrap', alignItems: 'flex-start' }} gap={12}>
-        <Field label={`Position size (${unit})`} value={f.size} onChangeText={(v) => update({ size: v })} keyboardType="decimal-pad" />
-        <Field label="Entry price" value={f.entry} onChangeText={(v) => update({ entry: v })} keyboardType="decimal-pad" />
-      </Row>
+      <View style={row}>
+        <WField label={`Position size (${unit})`} value={f.size} onChangeText={(v) => update({ size: v })} keyboardType="decimal-pad" />
+        <WField label="Entry price" value={f.entry} onChangeText={(v) => update({ entry: v })} keyboardType="decimal-pad" />
+      </View>
 
-      <Row style={{ flexWrap: 'wrap', alignItems: 'flex-start' }} gap={12}>
-        <Field label="Stop loss" value={f.stop} onChangeText={(v) => update({ stop: v })} keyboardType="decimal-pad" hint="Changing this updates your risk" />
-        <View style={{ gap: 6, flexGrow: 1, flexBasis: 160 }}>
-          <Row style={{ justifyContent: 'space-between' }}>
-            <T v="label">Risk</T>
-            <Segmented options={['%', '$']} value={f.riskUnit} onChange={(u) => update({ riskUnit: u })} />
-          </Row>
-          <Field value={f.risk} onChangeText={onRisk} keyboardType="decimal-pad" style={{ flexBasis: 'auto', flexGrow: 0 }}
+      <View style={row}>
+        <WField label="Stop loss" value={f.stop} onChangeText={(v) => update({ stop: v })} keyboardType="decimal-pad" hint="Changing this updates your risk" />
+        <View style={{ gap: 6, flexGrow: 1, flexBasis: 150 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <WLabel>Risk</WLabel>
+            <WSegmented options={['%', '$']} value={f.riskUnit} onChange={(u) => update({ riskUnit: u })} />
+          </View>
+          <WField value={f.risk} onChangeText={onRisk} keyboardType="decimal-pad" style={{ flexBasis: 'auto', flexGrow: 0 }}
             hint={f.riskUnit === '%' ? `≈ ${usd(k.risk$ || 0)} · limit ${limit}% of ${usd(base)}` : `≈ ${(k.riskPct || 0).toFixed(2)}% of ${usd(base)} · limit ${limit}%`} />
         </View>
-      </Row>
+      </View>
 
-      <Row style={{ flexWrap: 'wrap', alignItems: 'flex-start' }} gap={12}>
-        <Field label="Take profit" value={f.target} onChangeText={(v) => update({ target: v })} keyboardType="decimal-pad" />
-      </Row>
+      <View style={row}>
+        <WField label="Take profit" value={f.target} onChangeText={(v) => update({ target: v })} keyboardType="decimal-pad" />
+        <View style={{ flexGrow: 1, flexBasis: 150 }} />
+      </View>
 
       {errs.length === 0 ? (
-        <Card pad={12}>
-          <Row style={{ flexWrap: 'wrap' }} gap={12}>
-            <Stat label="You risk" value={usd(k.risk$)} size="h3" />
-            <Stat label="Potential reward" value={usd(k.reward$)} size="h3" />
-            <Stat label="Reward : risk" value={`${k.rr.toFixed(2)} : 1`} size="h3" />
-          </Row>
-          {k.riskPct > limit + 0.0001 ? <T v="caption" bold style={{ marginTop: 8 }}>⚠ {k.riskPct.toFixed(2)}% is above your {limit}% per-trade limit.</T> : null}
-        </Card>
-      ) : warnBox(errs)}
+        <WCard>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+            <WStat label="You risk" value={usd(k.risk$)} />
+            <WStat label="Potential reward" value={usd(k.reward$)} />
+            <WStat label="Reward : risk" value={`${k.rr.toFixed(2)} : 1`} />
+          </View>
+          {k.riskPct > limit + 0.0001 ? <WText size={12} bold style={{ color: W.red }}>{k.riskPct.toFixed(2)}% is above your {limit}% per-trade limit.</WText> : null}
+        </WCard>
+      ) : <WWarn lines={errs} />}
     </>
   );
 
   const strategyBody = (
     <>
-      {strategies.length > 1 ? chipGroup('Strategy', strategies.map((s) => s.name), f.strategy, (name) => {
-        const s = strategies.find((x) => x.name === name);
-        setF((p) => ({ ...p, strategy: name, setup: (s && s.setups[0]) || p.setup }));
-      }) : null}
+      {strategies.length > 1 ? (
+        <WChipGroup label="Strategy" options={strategies.map((s) => s.name)} value={f.strategy} onChange={(name) => {
+          const s = strategies.find((x) => x.name === name);
+          setF((p) => ({ ...p, strategy: name, setup: (s && s.setups[0]) || p.setup }));
+        }} />
+      ) : null}
+      <WChipGroup label="What was your setup?" options={allSetups.map((s) => ({ value: s, label: strat && strat.setups.includes(s) ? s : `${s} (not in rules)` }))} value={f.setup} onChange={set('setup')} />
+      <WChipGroup label="Market condition" options={CONDITIONS} value={f.condition} onChange={set('condition')} />
       <View style={{ gap: 8 }}>
-        <T v="label">What was your setup?</T>
-        <Row style={{ flexWrap: 'wrap' }} gap={6}>
-          {allSetups.map((s) => <Chip key={s} label={strat && strat.setups.includes(s) ? s : `${s} (not in rules)`} on={f.setup === s} onPress={() => set('setup')(s)} />)}
-        </Row>
+        <WLabel>Did this trade meet your edge?</WLabel>
+        <WSegmented options={['Yes', 'Partially', 'No']} value={f.meets} onChange={set('meets')} />
       </View>
-      {chipGroup('Market condition', CONDITIONS, f.condition, set('condition'))}
-      <View style={{ gap: 8 }}><T v="label">Did this trade meet your edge?</T><Segmented options={['Yes', 'Partially', 'No']} value={f.meets} onChange={set('meets')} /></View>
     </>
   );
 
   const reasonBody = (
     <>
-      <Field label="What made you take this trade?" value={f.reason} onChangeText={set('reason')} multiline placeholder="The trigger you saw, in one or two sentences" />
-      <Field label="Trade thesis" value={f.thesis} onChangeText={set('thesis')} multiline placeholder="Why should price reach your target, and what would prove you wrong?" />
-      {chipGroup('Emotional state', EMOTIONS, f.emotion, set('emotion'))}
+      <WField label="What made you take this trade?" value={f.reason} onChangeText={set('reason')} multiline placeholder="The trigger you saw, in one or two sentences" style={{ flexBasis: 'auto' }} />
+      <WField label="Trade thesis" value={f.thesis} onChangeText={set('thesis')} multiline placeholder="Why should price reach your target, and what would prove you wrong?" style={{ flexBasis: 'auto' }} />
+      <WChipGroup label="Emotional state" options={EMOTIONS} value={f.emotion} onChange={set('emotion')} />
     </>
   );
 
@@ -333,123 +323,121 @@ export default function AddTradeScreen({ route, navigation }) {
     <>
       {shot ? (
         <>
-          <View style={{ borderRadius: 12, borderWidth: 1, borderColor: c.border, overflow: 'hidden', backgroundColor: c.bg }}>
+          <View style={{ borderRadius: 14, borderWidth: 1, borderColor: W.line, overflow: 'hidden', backgroundColor: W.soft }}>
             <Image source={{ uri: shot.uri }} style={{ width: '100%', aspectRatio: shot.width / shot.height }} resizeMode="contain" accessibilityLabel="Chart screenshot" />
           </View>
-          <Row gap={8}>
-            <Button small variant="secondary" icon="image" label="Replace" onPress={pickShot} />
-            <Button small variant="ghost" icon="trash-2" label="Remove" onPress={() => setShot(null)} />
-          </Row>
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <WButton variant="secondary" label="Replace" onPress={pickShot} style={{ flex: 1 }} />
+            <WButton variant="secondary" label="Remove" onPress={() => setShot(null)} style={{ flex: 1 }} />
+          </View>
         </>
       ) : (
-        <Pressable onPress={pickShot} accessibilityRole="button" accessibilityLabel="Upload a screenshot" style={({ pressed }) => [{ borderWidth: 1, borderStyle: 'dashed', borderColor: c.borderStrong, borderRadius: 12, padding: 24, alignItems: 'center', gap: 6 }, pressed && { opacity: 0.7 }]}>
-          <Icon name="image" />
-          <T v="h3">Upload a screenshot</T>
+        <Pressable onPress={pickShot} accessibilityRole="button" accessibilityLabel="Upload a screenshot" style={({ pressed }) => [{ borderWidth: 1, borderStyle: 'dashed', borderColor: W.line, borderRadius: 14, padding: 24, alignItems: 'center', gap: 6, backgroundColor: W.soft }, pressed && { opacity: 0.7 }]}>
+          <Icon name="image" color={W.ink} />
+          <WText bold>Upload a screenshot</WText>
         </Pressable>
       )}
-      <Button small variant="secondary" icon="check-square" label="Check trade first" onPress={() => leave(() => navigation.navigate('TradeCheck', { draft: draft() }))} />
-      <Disclaimer>Before placing, the mentor compares this trade with your documented strategy. {settings.hardRule ? 'Hard rules are on: conflicts need a written reason.' : 'You can always continue anyway.'}</Disclaimer>
+      <WButton variant="secondary" label="Check trade first" onPress={() => leave(() => navigation.navigate('TradeCheck', { draft: draft() }))} />
+      <WText size={12} muted>Before placing, the mentor compares this trade with your documented strategy. {settings.hardRule ? 'Hard rules are on: conflicts need a written reason.' : 'You can always continue anyway.'}</WText>
     </>
   );
 
   const conflictBody = (
     <>
-      {warnBox(conflict)}
-      <T small muted>If you continue, this trade is logged as off-edge so it does not distort your strategy statistics.</T>
-      {settings.hardRule ? <Field label="Why are you overriding your rule?" value={reason} onChangeText={setReason} multiline placeholder="At least 10 characters. This is saved with the trade." /> : null}
+      <WWarn lines={conflict} />
+      <WText size={13} muted>If you continue, this trade is logged as off-edge so it does not distort your strategy statistics.</WText>
+      {settings.hardRule ? <WField label="Why are you overriding your rule?" value={reason} onChangeText={setReason} multiline placeholder="At least 10 characters. This is saved with the trade." style={{ flexBasis: 'auto' }} /> : null}
     </>
   );
 
+  // The outcome is a small white message. Text only, no icons.
   const resultBody = result ? (
     result.ok ? (
       <>
-        <View style={{ alignItems: 'center', gap: 8, paddingTop: 4 }}>
-          <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: c.green, alignItems: 'center', justifyContent: 'center' }}><Icon name="check" size={30} color={c.black} /></View>
-          <T v="h1">Trade placed</T>
-          <T small muted style={{ textAlign: 'center' }}>Your {buy ? 'buy' : 'sell'} on {f.asset} is open and saved to your journal.</T>
+        <View style={{ gap: 4 }}>
+          <WText size={20} bold>Trade placed</WText>
+          <WText size={13} muted>Your {buy ? 'buy' : 'sell'} on {f.asset} is open and saved to your journal.</WText>
         </View>
-        <Card pad={14} style={{ gap: 8 }}>
-          <KV k="Trade" v={`${result.id} · ${buy ? 'Buy' : 'Sell'} ${f.asset}`} />
-          <KV k="Size" v={`${f.size} ${unit}`} mono />
-          <KV k="Entry" v={fmtPrice(f.asset, k.e)} mono />
-          <KV k="Stop loss" v={fmtPrice(f.asset, k.s)} mono />
-          <KV k="Take profit" v={fmtPrice(f.asset, k.t)} mono />
-          <KV k="Risk" v={`${usd(k.risk$)} (${k.riskPct.toFixed(2)}%)`} mono />
-        </Card>
+        <WCard>
+          <WKV k="Trade" v={`${result.id} · ${buy ? 'Buy' : 'Sell'} ${f.asset}`} />
+          <WKV k="Size" v={`${f.size} ${unit}`} />
+          <WKV k="Entry" v={fmtPrice(f.asset, k.e)} />
+          <WKV k="Stop loss" v={fmtPrice(f.asset, k.s)} />
+          <WKV k="Take profit" v={fmtPrice(f.asset, k.t)} />
+          <WKV k="Risk" v={`${usd(k.risk$)} (${k.riskPct.toFixed(2)}%)`} />
+        </WCard>
       </>
     ) : (
       <>
-        <View style={{ alignItems: 'center', gap: 8, paddingTop: 4 }}>
-          <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: c.red, alignItems: 'center', justifyContent: 'center' }}><Icon name="x" size={30} color={c.black} /></View>
-          <T v="h1">{result.cooling ? 'Cooling off' : 'Trade not placed'}</T>
-          <T small muted style={{ textAlign: 'center' }}>{result.cooling ? 'You asked to pause new trades. Nothing was sent.' : 'Nothing was sent. Fix the points below and try again.'}</T>
+        <View style={{ gap: 4 }}>
+          <WText size={20} bold>{result.cooling ? 'Cooling off' : 'Trade not placed'}</WText>
+          <WText size={13} muted>{result.cooling ? 'You asked to pause new trades. Nothing was sent.' : 'Nothing was sent. Fix the points below and try again.'}</WText>
         </View>
-        {warnBox(result.reasons)}
+        <WWarn lines={result.reasons} />
       </>
     )
   ) : null;
 
-  const titles = { entry: 'Trade entry', strategy: 'Strategy and setup', reason: 'Reasoning', chart: 'Chart screenshot', conflict: '⚠ Edge conflict', result: result && result.ok ? 'Success' : 'Unsuccessful' };
-  const title = idx >= 0 ? `${titles[stage]} · ${idx + 1} of ${steps.length}` : titles[stage];
+  const titles = { entry: 'Trade entry', strategy: 'Strategy and setup', reason: 'Reasoning', chart: 'Chart screenshot', conflict: 'Edge conflict', result: result && result.ok ? 'Trade placed' : 'Trade not placed' };
+  const title = titles[stage];
 
-  const navFooter = (primary) => (
-    <Row style={{ justifyContent: 'space-between' }}>
-      <Button variant="ghost" icon="chevron-left" label="Back" onPress={back} />
-      {primary}
-    </Row>
+  // One footer layout for every step: the quiet action on the left, the main action on the right.
+  const footerRow = (leftBtn, rightBtn) => (
+    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+      {leftBtn}
+      {rightBtn}
+    </View>
   );
 
   let footer = null;
   let body = null;
   if (stage === 'entry') {
     body = entryBody;
-    footer = (
-      <Row style={{ justifyContent: 'space-between' }}>
-        <Button variant="ghost" label="Cancel" onPress={() => leave(() => navigation.goBack())} />
-        <Button label="Continue" icon="arrow-right" disabled={errs.length > 0} onPress={next} />
-      </Row>
+    footer = footerRow(
+      <WButton variant="ghost" label="Cancel" onPress={() => leave(() => navigation.goBack())} />,
+      <WButton label="Continue" disabled={errs.length > 0} onPress={next} />,
     );
   } else if (stage === 'strategy') {
     body = strategyBody;
-    footer = navFooter(<Button label="Continue" icon="arrow-right" onPress={next} />);
+    footer = footerRow(<WButton variant="ghost" label="Back" onPress={back} />, <WButton label="Continue" onPress={next} />);
   } else if (stage === 'reason') {
     body = reasonBody;
-    footer = navFooter(<Button label="Continue" icon="arrow-right" onPress={next} />);
+    footer = footerRow(<WButton variant="ghost" label="Back" onPress={back} />, <WButton label="Continue" onPress={next} />);
   } else if (stage === 'chart') {
     body = chartBody;
-    footer = navFooter(<Button label="Place trade" icon="check" onPress={submit} />);
+    footer = footerRow(<WButton variant="ghost" label="Back" onPress={back} />, <WButton label="Place trade" onPress={submit} />);
   } else if (stage === 'conflict') {
     body = conflictBody;
     footer = settings.hardRule ? (
-      <View style={{ gap: 8 }}>
-        <Button label={left > 0 ? `Override available in ${left}s` : 'Override and place trade'} disabled={left > 0 || reason.trim().length < 10} onPress={() => place(reason.trim())} />
-        <Row>
-          <Button style={{ flex: 1 }} variant="secondary" label="Cancel trade" onPress={() => leave(() => navigation.goBack())} />
-          <Button style={{ flex: 1 }} variant="secondary" label="Review strategy" onPress={() => leave(() => navigation.navigate('Main', { tab: 'strategy', ts: Date.now() }))} />
-        </Row>
+      <View style={{ gap: 10 }}>
+        <WButton label={left > 0 ? `Override available in ${left}s` : 'Override and place trade'} disabled={left > 0 || reason.trim().length < 10} onPress={() => place(reason.trim())} />
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <WButton variant="secondary" label="Cancel trade" onPress={() => leave(() => navigation.goBack())} style={{ flex: 1 }} />
+          <WButton variant="secondary" label="Review strategy" onPress={() => leave(() => navigation.navigate('Main', { tab: 'strategy', ts: Date.now() }))} style={{ flex: 1 }} />
+        </View>
       </View>
     ) : (
-      <View style={{ gap: 8 }}>
-        <Button label="Continue anyway" onPress={() => place()} />
-        <Row>
-          <Button style={{ flex: 1 }} variant="secondary" label="Edit trade" onPress={() => setStage('chart')} />
-          <Button style={{ flex: 1 }} variant="secondary" label="Review strategy" onPress={() => leave(() => navigation.navigate('Main', { tab: 'strategy', ts: Date.now() }))} />
-        </Row>
-        <Button variant="ghost" label="Cancel trade" onPress={() => leave(() => navigation.goBack())} />
+      <View style={{ gap: 10 }}>
+        <WButton label="Continue anyway" onPress={() => place()} />
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <WButton variant="secondary" label="Edit trade" onPress={() => setStage('chart')} style={{ flex: 1 }} />
+          <WButton variant="secondary" label="Review strategy" onPress={() => leave(() => navigation.navigate('Main', { tab: 'strategy', ts: Date.now() }))} style={{ flex: 1 }} />
+        </View>
+        <WButton variant="ghost" label="Cancel trade" onPress={() => leave(() => navigation.goBack())} />
       </View>
     );
   } else {
     body = resultBody;
     footer = result && result.ok ? (
-      <Row style={{ justifyContent: 'flex-end' }}>
-        <Button variant="secondary" label="View trade" onPress={() => leave(() => navigation.navigate('TradeDetail', { id: result.id }))} />
-        <Button label="Open journal" icon="book-open" onPress={goJournal} />
-      </Row>
+      <View style={{ flexDirection: 'row', gap: 10 }}>
+        <WButton variant="secondary" label="View trade" onPress={() => leave(() => navigation.navigate('TradeDetail', { id: result.id }))} style={{ flex: 1 }} />
+        <WButton label="Open journal" onPress={goJournal} style={{ flex: 1 }} />
+      </View>
     ) : (
-      <Row style={{ justifyContent: 'space-between' }}>
-        <Button variant="ghost" label="Cancel" onPress={() => leave(() => navigation.goBack())} />
-        <Button label="Back to edit" icon="edit-2" onPress={() => setStage('entry')} />
-      </Row>
+      <View style={{ flexDirection: 'row', gap: 10 }}>
+        <WButton variant="secondary" label="Cancel" onPress={() => leave(() => navigation.goBack())} style={{ flex: 1 }} />
+        <WButton label="Back to edit" onPress={() => setStage(firstStage)} style={{ flex: 1 }} />
+      </View>
     );
   }
 
@@ -462,24 +450,12 @@ export default function AddTradeScreen({ route, navigation }) {
           title="New trade"
           right={<Button small variant="secondary" icon="check-square" label="Check trade" onPress={() => navigation.navigate('TradeCheck', { draft: draft() })} />}
         />
-        <Card style={{ gap: 10 }}>
-          <T v="h2">Trade ticket</T>
-          <KV k="Market" v={`${buy ? 'Buy' : 'Sell'} ${f.asset}`} />
-          <KV k="Size" v={`${f.size} ${unit}`} mono />
-          <KV k="Entry" v={f.entry} mono />
-          <KV k="Stop loss" v={f.stop} mono />
-          <KV k="Take profit" v={f.target} mono />
-          <KV k="Risk" v={errs.length ? '—' : `${usd(k.risk$)} (${k.riskPct.toFixed(2)}%)`} mono />
-          <Row style={{ marginTop: 6 }}>
-            <Button label="Resume ticket" icon="edit-2" onPress={() => setOpen(true)} />
-            <Button variant="ghost" label="Discard" onPress={() => navigation.goBack()} />
-          </Row>
-        </Card>
       </Screen>
 
-      <Sheet visible={open} onClose={onClose} title={title} footer={footer}>
+      {/* One modal for every step and for the outcome, so two layers never show at once. */}
+      <WhiteSheet visible={open} dialog={stage === 'result'} onClose={onClose} title={title} footer={footer}>
         {body}
-      </Sheet>
+      </WhiteSheet>
     </Frame>
   );
 }

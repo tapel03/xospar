@@ -9,6 +9,7 @@ import { createQuota } from '../../services/ai-gateway/src/quota.js';
 import { createCalendarSource } from '../../services/calendar/src/routes.js';
 import { createAlertEngine } from '../../services/alerts/src/engine.js';
 import { openDb } from '../../libs/db/index.js';
+import { startWeeklyPrefetch } from '../../services/candles/src/weekly.js';
 import { buildApp } from './app.js';
 
 const config = loadConfig();
@@ -23,6 +24,7 @@ const quota = createQuota({ dailyLimit: config.ai.dailyQuota });
 const calendarSource = createCalendarSource(config, logger);
 const db = openDb(config.data.file);
 const alertEngine = createAlertEngine({ db, bus, logger });
+const weekly = startWeeklyPrefetch({ providers, db, logger, enabled: config.weeklyPrefetch, ranges: config.monthlyPrefetch ? ['1W', '1M'] : ['1W'] });
 
 const app = await buildApp({ config, providers, bus, ingestor, newsSource, calendarSource, db, alertEngine, router, quota, logger });
 await app.listen({ port: config.port, host: config.host });
@@ -34,6 +36,6 @@ for (const [name, h] of Object.entries(ingestor.health())) logger.info(`feed ${n
 if (!router.available().length) logger.warn('no AI provider configured: /v1/ai/chat will answer 503');
 else logger.info(`AI providers, in fallback order: ${router.available().join(' -> ')}`);
 
-const shutdown = async () => { prices.close(); alertEngine.stop(); ingestor.stop(); await app.close(); db.close(); process.exit(0); };
+const shutdown = async () => { weekly.stop(); prices.close(); alertEngine.stop(); ingestor.stop(); await app.close(); db.close(); process.exit(0); };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);

@@ -2,11 +2,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Pressable, TextInput, ScrollView, Text, Animated, PanResponder, Image } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { colors as c } from '../../../theme/tokens';
-import { Screen, PageTitle, T, Card, Row, Icon, Empty, Sheet, s as ui, useLayout } from '../../../components/ui';
+import { Screen, PageTitle, T, Card, Row, Icon, Empty, Sheet, Button, Field, s as ui, useLayout } from '../../../components/ui';
 import { assets, fmtPrice } from '../../../data/assets';
 import { useLiveAssets } from '../hooks/useLiveAssets';
 import { useAssetIcon } from '../hooks/useAssetIcons';
 import { useStore } from '../../../app/store';
+import { cache } from '../../../services/cache';
 
 const CATS = ['All', 'Forex', 'Indices', 'Commodities', 'Stocks', 'Crypto'];
 
@@ -141,7 +142,7 @@ function Price({ a, k, value, color }) {
 }
 
 /** Swipe a row to the left to remove it. A red strip shows behind the row while dragging. The row blends with the page background. */
-function SwipeRow({ children, onRemove, wide }) {
+function SwipeRow({ children, onRemove, wide, dragHandlers, dim }) {
   const x = useRef(new Animated.Value(0)).current;
   const width = useRef(320);
   const done = useRef(onRemove);
@@ -166,8 +167,9 @@ function SwipeRow({ children, onRemove, wide }) {
 
   return (
     <View
+      {...(dragHandlers || {})}
       onLayout={(e) => { width.current = e.nativeEvent.layout.width; }}
-      style={{ flexGrow: 1, flexBasis: wide ? '48%' : '100%', overflow: 'hidden' }}
+      style={{ flexGrow: 1, flexBasis: wide ? '48%' : '100%', overflow: 'hidden', opacity: dim ? 0.35 : 1 }}
     >
       <View pointerEvents="none" style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, backgroundColor: tintOf(c.red, '33'), alignItems: 'flex-end', justifyContent: 'center', paddingRight: 24 }}>
         <Row gap={6}>
@@ -186,13 +188,16 @@ function SwipeRow({ children, onRemove, wide }) {
  * One market row. No borders, no background: it blends with the page.
  * Left: points and percent, the symbol, then time and spread. Right: bid and ask, with the low under the bid and the high under the ask.
  */
-function QuoteRow({ a, onPress }) {
+function QuoteRow({ a, onPress, onLongPress, onPressOut }) {
   const k = quote(a);
   const up = !Number.isFinite(a.chg) || a.chg >= 0;
   const col = !Number.isFinite(a.chg) ? c.text : up ? c.green : c.red;
   return (
     <Pressable
       onPress={onPress}
+      onLongPress={onLongPress}
+      delayLongPress={350}
+      onPressOut={onPressOut}
       style={({ pressed }) => [{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 14 }, pressed && { opacity: 0.7 }]}
     >
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flexShrink: 1 }}>
@@ -298,10 +303,12 @@ function AddMarketsSheet({ visible, onClose, marketList, addMarket }) {
   );
 }
 
+const GHOST_W = 240;
+
 export default function MarketsScreen() {
   const nav = useNavigation();
   const { wide } = useLayout();
-  const { marketList, addMarket, removeMarket } = useStore();
+  const { marketList, addMarket, removeMarket, user } = useStore();
   const [editing, setEditing] = useState(false);
   useLiveAssets(marketList);   // snapshot + live stream for your list
 
@@ -320,32 +327,311 @@ export default function MarketsScreen() {
     return out;
   }, [marketList]);
 
-  return (
-    <Screen>
-      <PageTitle
-        title="Markets"
-        right={
-          <Pressable onPress={() => setEditing(true)} style={{ width: 40, height: 40, alignItems: 'center', justifyContent: 'center' }} accessibilityLabel="Add markets">
-            <Icon name="edit-2" size={18} />
-          </Pressable>
-        }
-      />
+  /* ---------- Sections ----------
+     Your own groups (Weekly bias, Bullish, Current trades...). They only decide how the list is laid out.
+     They are saved on this device, not through the API, so the watchlist itself is untouched:
+     a market you add still goes to the bottom of the main list, exactly as before. */
+  const storeKey = `marketSections.${(user && (user.id || user._id || user.email)) || 'local'}`;
+  const [sections, setSections] = useState([]); // [{ id, name, collapsed, syms: [] }]
+  const [loadedKey, setLoadedKey] = useState(null);
+  const [secSheet, setSecSheet] = useState(null); // { id: string | null, name } while the section sheet is open
+  useEffect(() => {
+    let live = true;
+    setSections([]);
+    setLoadedKey(null);
+    cache.get(storeKey).then((v) => {
+      if (!live) return;
+      const list = v && Array.isArray(v.sections)
+        ? v.sections.filter((x) => x && x.id && typeof x.name === 'string').map((x) => ({
+          id: String(x.id), name: x.name, collapsed: !!x.collapsed, syms: Array.isArray(x.syms) ? x.syms.filter((q) => typeof q === 'string') : [],
+        }))
+        : [];
+      setSections(list);
+      setLoadedKey(storeKey);
+    });
+    return () => { live = false; };
+  }, [storeKey]);
+  useEffect(() => { if (loadedKey === storeKey) cache.set(storeKey, { v: 1, sections }); }, [sections, loadedKey, storeKey]);
 
-      {mine.length === 0 ? (
-        <Empty icon="plus-circle" title="Your list is empty" body="Tap the pen at the top to add pairs, stocks, commodities or crypto." action="Add markets" onAction={() => setEditing(true)} />
-      ) : (
-        <Card pad={0} style={{ backgroundColor: 'transparent', borderWidth: 0, shadowOpacity: 0, shadowRadius: 0, elevation: 0 }}>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
-            {mine.map((a) => (
-              <SwipeRow key={a.sym} wide={wide} onRemove={() => removeMarket(a.sym)}>
-                <QuoteRow a={a} onPress={() => nav.navigate('AssetDetail', { sym: a.sym })} />
-              </SwipeRow>
-            ))}
-          </View>
-        </Card>
-      )}
+  const bySym = useMemo(() => { const m = {}; mine.forEach((a) => { m[a.sym] = a; }); return m; }, [mine]);
+  const placed = useMemo(() => { const s = new Set(); sections.forEach((x) => x.syms.forEach((q) => s.add(q))); return s; }, [sections]);
+  const loose = useMemo(() => mine.filter((a) => !placed.has(a.sym)), [mine, placed]);
+
+  const saveSection = () => {
+    if (!secSheet) return;
+    const name = (secSheet.name || '').trim();
+    if (!name) return;
+    if (secSheet.id) setSections((p) => p.map((s) => (s.id === secSheet.id ? { ...s, name } : s)));
+    else setSections((p) => [...p, { id: `s${Date.now()}`, name, collapsed: false, syms: [] }]);
+    setSecSheet(null);
+  };
+  // Deleting a section does not delete its markets: they go back to the main list.
+  const deleteSection = (id) => { setSections((p) => p.filter((s) => s.id !== id)); setSecSheet(null); };
+  const shiftSection = (id, d) => setSections((p) => {
+    const i = p.findIndex((s) => s.id === id); const j = i + d;
+    if (i < 0 || j < 0 || j >= p.length) return p;
+    const n = [...p]; [n[i], n[j]] = [n[j], n[i]];
+    return n;
+  });
+  const toggleSection = (id) => setSections((p) => p.map((s) => (s.id === id ? { ...s, collapsed: !s.collapsed } : s)));
+  // A market lives in one place: moving it takes it out of wherever it was. 'loose' is the main list.
+  const moveTo = (sym, target) => setSections((p) => {
+    const stripped = p.map((s) => ({ ...s, syms: s.syms.filter((q) => q !== sym) }));
+    if (target === 'loose') return stripped;
+    return stripped.map((s) => (s.id === target ? { ...s, syms: [...s.syms, sym] } : s));
+  });
+  const removeAsset = (sym) => {
+    removeMarket(sym);
+    setSections((p) => (p.some((s) => s.syms.includes(sym)) ? p.map((s) => ({ ...s, syms: s.syms.filter((q) => q !== sym) })) : p));
+  };
+
+  /* ---------- Hold a market and drag it onto a section ---------- */
+  const [dragSym, setDragSym] = useState(null);
+  const [dropOn, setDropOn] = useState(null); // section id, 'loose', or null
+  const rootRef = useRef(null);
+  const scrollRef = useRef(null);
+  const dragRef = useRef(null);        // { sym, granted } while a market is being carried
+  const dropRef = useRef(null);
+  const fingerY = useRef(0);
+  const scrollY = useRef(0);
+  const listY = useRef(0);             // where the list starts inside the scroll content
+  const blocks = useRef({});           // id -> { y, h } of each section block inside the list
+  const rootBox = useRef({ x: 0, y: 0, w: 0, h: 0 });
+  const timer = useRef(null);
+  const ghost = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+  const live = useRef({});
+  const showLoose = sections.length > 0 && (loose.length > 0 || !!dragSym);
+  live.current = { sections, showLoose, moveTo };
+
+  const updateDrop = () => {
+    const ids = new Set(live.current.sections.map((s) => s.id));
+    if (live.current.showLoose) ids.add('loose');
+    const content = fingerY.current - rootBox.current.y + scrollY.current;
+    let found = null;
+    Object.keys(blocks.current).forEach((id) => {
+      if (!ids.has(id) || found) return;
+      const b = blocks.current[id];
+      const top = listY.current + b.y;
+      if (content >= top && content <= top + b.height) found = id;
+    });
+    if (found && found !== dropRef.current) { dropRef.current = found; setDropOn(found); }
+  };
+
+  const stopDrag = (commit) => {
+    clearInterval(timer.current);
+    const d = dragRef.current;
+    const target = dropRef.current;
+    dragRef.current = null; dropRef.current = null;
+    setDragSym(null); setDropOn(null);
+    if (!commit || !d || !target) return;
+    const current = live.current.sections.find((s) => s.syms.includes(d.sym));
+    if ((current ? current.id : 'loose') !== target) live.current.moveTo(d.sym, target);
+  };
+
+  const beginDrag = (sym, e) => {
+    if (!sections.length) return;
+    const ne = e && e.nativeEvent ? e.nativeEvent : {};
+    dragRef.current = { sym, granted: false };
+    dropRef.current = null;
+    fingerY.current = ne.pageY || 0;
+    if (rootRef.current && rootRef.current.measureInWindow) {
+      rootRef.current.measureInWindow((x, y, w, h) => {
+        rootBox.current = { x, y, w, h };
+        ghost.setValue({ x: (ne.pageX || 0) - x - GHOST_W / 2, y: (ne.pageY || 0) - y - 30 });
+      });
+    }
+    setDragSym(sym);
+    clearInterval(timer.current);
+    // While a market is held near the top or bottom edge, the list scrolls by itself so far sections can be reached.
+    timer.current = setInterval(() => {
+      const { y, h } = rootBox.current;
+      const f = fingerY.current;
+      let dy = 0;
+      if (f < y + 90) dy = -10; else if (f > y + h - 90) dy = 10;
+      if (dy && h > 0 && scrollRef.current) {   // h is 0 until the root has been measured: don't drift scrollY before then
+        scrollY.current = Math.max(0, scrollY.current + dy);
+        scrollRef.current.scrollTo({ y: scrollY.current, animated: false });
+      }
+      updateDrop();
+    }, 16);
+  };
+  // Lifted without moving: nothing to drop, so the hold just ends.
+  const releaseHold = () => {
+    setTimeout(() => { if (dragRef.current && !dragRef.current.granted) stopDrag(false); }, 80);
+  };
+
+  const dragPan = useRef(PanResponder.create({
+    onStartShouldSetPanResponder: () => false,
+    onStartShouldSetPanResponderCapture: () => false,
+    onMoveShouldSetPanResponder: () => false,
+    onMoveShouldSetPanResponderCapture: () => !!dragRef.current,   // only takes over after the long press
+    onPanResponderTerminationRequest: () => false,
+    onPanResponderGrant: () => { if (dragRef.current) dragRef.current.granted = true; },
+    onPanResponderMove: (_, g) => {
+      if (!dragRef.current) return;
+      fingerY.current = g.moveY;
+      ghost.setValue({ x: g.moveX - rootBox.current.x - GHOST_W / 2, y: g.moveY - rootBox.current.y - 30 });
+      updateDrop();
+    },
+    onPanResponderRelease: () => stopDrag(true),
+    onPanResponderTerminate: () => stopDrag(false),
+  })).current;
+  useEffect(() => () => clearInterval(timer.current), []);
+
+  const renderRow = (a) => (
+    <SwipeRow key={a.sym} wide={wide} onRemove={() => removeAsset(a.sym)} dragHandlers={dragPan.panHandlers} dim={dragSym === a.sym}>
+      <QuoteRow
+        a={a}
+        onPress={() => nav.navigate('AssetDetail', { sym: a.sym })}
+        onLongPress={sections.length ? (e) => beginDrag(a.sym, e) : undefined}
+        onPressOut={sections.length ? releaseHold : undefined}
+      />
+    </SwipeRow>
+  );
+
+  const blockStyle = (id) => ({
+    marginBottom: 10, borderRadius: 16, borderWidth: 1.5,
+    borderColor: dropOn === id ? c.blue : 'transparent',
+    backgroundColor: dropOn === id ? tintOf(c.blue, '1A') : 'transparent',
+  });
+
+  const hasAnything = mine.length > 0 || sections.length > 0;
+
+  return (
+    <Screen scroll={false} style={{ padding: 0, paddingBottom: 0 }}>
+      <View ref={rootRef} collapsable={false} style={{ flex: 1 }}>
+        <ScrollView
+          ref={scrollRef}
+          style={{ flex: 1 }}
+          scrollEnabled={!dragSym}
+          onScroll={(e) => { scrollY.current = e.nativeEvent.contentOffset.y; }}
+          scrollEventThrottle={16}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ padding: wide ? 24 : 16, paddingBottom: 72, width: '100%', maxWidth: 1360, alignSelf: 'center' }}
+        >
+          <PageTitle
+            title="Markets"
+            right={(
+              <>
+                <Pressable onPress={() => setSecSheet({ id: null, name: '' })} style={{ width: 40, height: 40, alignItems: 'center', justifyContent: 'center' }} accessibilityLabel="Add section">
+                  <Icon name="edit-2" size={18} />
+                </Pressable>
+                <Pressable onPress={() => setEditing(true)} style={{ width: 40, height: 40, alignItems: 'center', justifyContent: 'center' }} accessibilityLabel="Add markets">
+                  <Icon name="plus" size={22} />
+                </Pressable>
+              </>
+            )}
+          />
+
+          {!hasAnything ? (
+            <Empty icon="plus-circle" title="Your list is empty" body="Tap the plus at the top to add pairs, stocks, commodities or crypto. Tap the pen to make a section." action="Add markets" onAction={() => setEditing(true)} />
+          ) : (
+            <View onLayout={(e) => { listY.current = e.nativeEvent.layout.y; }}>
+              {sections.map((s) => {
+                const rows = s.syms.map((q) => bySym[q]).filter(Boolean);
+                return (
+                  <View key={s.id} onLayout={(e) => { blocks.current[s.id] = e.nativeEvent.layout; }} style={blockStyle(s.id)}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: 12, paddingRight: 4 }}>
+                      <Pressable
+                        onPress={() => toggleSection(s.id)}
+                        accessibilityRole="button"
+                        accessibilityState={{ expanded: !s.collapsed }}
+                        accessibilityLabel={`${s.name}, ${rows.length} markets`}
+                        style={({ pressed }) => [{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 46 }, pressed && { opacity: 0.7 }]}
+                      >
+                        <Icon name={s.collapsed ? 'chevron-right' : 'chevron-down'} size={16} color={c.muted} />
+                        <T v="h3" numberOfLines={1} style={{ flexShrink: 1 }}>{s.name}</T>
+                        <T v="caption" muted>{rows.length}</T>
+                      </Pressable>
+                      <Pressable onPress={() => setSecSheet({ id: s.id, name: s.name })} hitSlop={6} style={{ width: 40, height: 40, alignItems: 'center', justifyContent: 'center' }} accessibilityLabel={`Edit section ${s.name}`}>
+                        <Icon name="more-horizontal" size={18} color={c.muted} />
+                      </Pressable>
+                    </View>
+                    {!s.collapsed ? (
+                      rows.length ? (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{rows.map(renderRow)}</View>
+                      ) : (
+                        <T v="small" muted style={{ paddingHorizontal: 16, paddingBottom: 14 }}>Hold a market and drag it here.</T>
+                      )
+                    ) : null}
+                  </View>
+                );
+              })}
+
+              {sections.length === 0 ? (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{loose.map(renderRow)}</View>
+              ) : showLoose ? (
+                <View onLayout={(e) => { blocks.current.loose = e.nativeEvent.layout; }} style={blockStyle('loose')}>
+                  <View style={{ minHeight: 46, paddingHorizontal: 12, justifyContent: 'center' }}>
+                    <T v="h3" muted>Other markets</T>
+                  </View>
+                  {loose.length ? (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>{loose.map(renderRow)}</View>
+                  ) : (
+                    <T v="small" muted style={{ paddingHorizontal: 16, paddingBottom: 14 }}>Drop here to take it out of a section.</T>
+                  )}
+                </View>
+              ) : null}
+            </View>
+          )}
+        </ScrollView>
+
+        {/* The market you are carrying follows your finger */}
+        {dragSym && bySym[dragSym] ? (
+          <Animated.View
+            pointerEvents="none"
+            style={{ position: 'absolute', left: 0, top: 0, width: GHOST_W, transform: ghost.getTranslateTransform(), zIndex: 50, elevation: 12 }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, height: 60, borderRadius: 16, borderWidth: 1.5, borderColor: c.blue, backgroundColor: c.elevated }}>
+              <AssetIcon a={bySym[dragSym]} />
+              <T v="h3">{dragSym.replace('/', '')}</T>
+            </View>
+          </Animated.View>
+        ) : null}
+      </View>
 
       <AddMarketsSheet visible={editing} onClose={() => setEditing(false)} marketList={marketList} addMarket={addMarket} />
+
+      {/* New section (the pen), or rename / reorder / delete one (its "···") */}
+      <Sheet
+        visible={!!secSheet}
+        onClose={() => setSecSheet(null)}
+        title={secSheet && secSheet.id ? 'Edit section' : 'New section'}
+        footer={secSheet && secSheet.id ? (
+          <Row style={{ justifyContent: 'space-between' }}>
+            <Button variant="ghost" icon="trash-2" label="Delete section" onPress={() => deleteSection(secSheet.id)} />
+            <Button icon="check" label="Save" disabled={!(secSheet.name || '').trim()} onPress={saveSection} />
+          </Row>
+        ) : (
+          <Row style={{ justifyContent: 'flex-end' }}>
+            <Button variant="ghost" label="Cancel" onPress={() => setSecSheet(null)} />
+            <Button icon="check" label="Create" disabled={!secSheet || !(secSheet.name || '').trim()} onPress={saveSection} />
+          </Row>
+        )}
+      >
+        <Field
+          label="Section name"
+          value={secSheet ? secSheet.name : ''}
+          onChangeText={(v) => setSecSheet((p) => (p ? { ...p, name: v } : p))}
+          placeholder="e.g. Weekly bias, Bullish, Current trades"
+          maxLength={40}
+          autoFocus
+          returnKeyType="done"
+          onSubmitEditing={saveSection}
+          style={{ flexBasis: 'auto', flexGrow: 0 }}
+        />
+        {secSheet && secSheet.id ? (
+          <>
+            <Row gap={8}>
+              <Button small variant="secondary" icon="arrow-up" label="Move up" disabled={sections.findIndex((s) => s.id === secSheet.id) <= 0} onPress={() => shiftSection(secSheet.id, -1)} />
+              <Button small variant="secondary" icon="arrow-down" label="Move down" disabled={sections.findIndex((s) => s.id === secSheet.id) >= sections.length - 1} onPress={() => shiftSection(secSheet.id, 1)} />
+            </Row>
+            <T v="caption" muted>Deleting a section keeps its markets. They go back to the main list.</T>
+          </>
+        ) : (
+          <T v="caption" muted>Hold any market and drag it onto a section to put it there.</T>
+        )}
+      </Sheet>
     </Screen>
   );
 }

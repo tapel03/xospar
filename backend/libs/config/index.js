@@ -25,6 +25,15 @@ export function loadConfig(env = process.env) {
     corsOrigin: env.CORS_ORIGIN || '*',
     rateLimitPerMinute: num(env.RATE_LIMIT_PER_MINUTE, 120),
     correlationGapMs: num(env.CORRELATION_FETCH_GAP_MS, 8000),   // pause between candle requests when building the correlation matrix
+    // Biquote: free live prices and 1m-1D candles for forex, metals, oil and indices. No key. Twelve Data is the backup.
+    biquote: {
+      enabled: bool(env.BIQUOTE_ENABLED, true),
+      baseUrl: env.BIQUOTE_BASE_URL || 'https://biquote.io',
+      pollIntervalMs: num(env.BIQUOTE_POLL_INTERVAL_MS, 3000),   // one batched request for all assets each time
+    },
+    // Weekly candles for every asset are fetched from Twelve Data once, in the background, and saved.
+    weeklyPrefetch: bool(env.WEEKLY_PREFETCH, true),
+    monthlyPrefetch: bool(env.MONTHLY_PREFETCH, true),
     twelveData: {
       key: key(env, 'TWELVE_DATA_API_KEY'),
       baseUrl: env.TWELVE_DATA_BASE_URL || 'https://api.twelvedata.com',

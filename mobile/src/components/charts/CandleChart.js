@@ -135,7 +135,9 @@ function PriceTag({ top, color, price, tfMin, count }) {
  * alertLine: { price } a draggable alert level. onAlertLine({ price }) is called while it is being dragged.
  * prefs: display settings, see CHART_DEFAULTS.
  * ask: ask price for the optional ask line.
- * openPositions: [{ id, dir, entry, size }] open positions on this market, drawn as entry lines.
+ * openPositions: [{ id, dir, entry, size, pnl, stop, target }] open positions on this market, drawn as entry lines.
+ * onOpenPositionEdit(positionId, { stop } | { target }): called once when the finger lifts after dragging the SL or TP line of an open position.
+ * onPositionPress(position): called when the tag on a position's entry line is tapped (to close it or edit its SL / TP).
  */
 /** No candles yet (loading, market not covered, offline): a quiet placeholder instead of an empty plot. */
 export default function CandleChart(props) {
@@ -157,12 +159,40 @@ function CandleChartPlot({
   onShape, onMarker, selectedMarker, position = null, onPosition,
   alertLine = null, onAlertLine,
   selectedShape = null, onSelectShape, onShapeEdit, editable = true,
-  prefs = null, ask = null, openPositions = [], emptyText,
+  prefs = null, ask = null, openPositions = [], onPositionPress, onOpenPositionEdit, emptyText,
 }) {
   const [w, setW] = useState(0);
   const [cross, setCross] = useState(null); // { x, y }
   const [draw, setDraw] = useState(null); // { pts: [{ x, y }] } shape being drawn
   const [multi, setMulti] = useState([]); // points of a path being drawn: [{ i, p }]
+  // ' · +$12.34' for the profit or loss an open position would have at `level` (empty when its value per unit is unknown).
+  const amtText = (q, level) => {
+    if (!q.vpu) return '';
+    const v = (q.dir === 'Long' ? level - q.entry : q.entry - level) * Number(q.size) * q.vpu;
+    return Number.isFinite(v) ? ` · ${v < 0 ? '−' : '+'}$${Math.abs(v).toFixed(2)}` : '';
+  };
+  // Where an open position's box sits: the candle it was taken on (from its open time), how far right it runs, whether a
+  // later candle has already touched its stop loss or take profit, and whether price is on the winning side now.
+  const opGeom = (q) => {
+    if (!n || !step) return null;
+    let k0 = n - 1;
+    const at = Number(q.openedAt);
+    if (Number.isFinite(at) && at > 0) {
+      const bucket = Math.floor(at / Mms) * Mms;
+      k0 = Math.round(n - 1 - (base - bucket) / Mms);
+      k0 = Math.max(0, Math.min(n - 1, k0));
+    }
+    const long = q.dir === 'Long';
+    let hit = null;
+    for (let k = k0 + 1; k < n && !hit; k++) {
+      const cd = candles[k];
+      if (Number.isFinite(q.stop) && (long ? cd.l <= q.stop : cd.h >= q.stop)) hit = { k, kind: 'sl' };
+      else if (Number.isFinite(q.target) && (long ? cd.h >= q.target : cd.l <= q.target)) hit = { k, kind: 'tp' };
+    }
+    const cur = Number.isFinite(Number(q.price)) ? Number(q.price) : candles[n - 1].c;
+    return { k0, hit, xL: xAt(k0), xR: hit ? xAt(hit.k) + step / 2 : plotW, inProfit: long ? cur > q.entry : cur < q.entry };
+  };
+  const [opDrag, setOpDrag] = useState(null); // { id, which: 'stop'|'target', price } SL/TP of an open position being dragged
   const [ovr, setOvr] = useState(null); // { id, patch } shape being moved or reshaped right now
   const [active, setActive] = useState(null); // 'stop' | 'target' | 'alert' while a line is being dragged
   const [view, setView] = useState({ vis: null, off: 0, vp: 0, vz: 1 }); // zoom and pan
@@ -455,11 +485,20 @@ function CandleChartPlot({
 
     // Touching a stop loss, take profit or alert line. On the grip pill at the right end it moves at once;
     // on the line itself it moves after a very short hold.
-    if (!hideDrawings && (onPosition || onAlertLine) && inPlot && single) {
+    if (!hideDrawings && (onPosition || onAlertLine || onOpenPositionEdit) && inPlot && single) {
       const cands = [];
+      if (onOpenPositionEdit && P.positions) {
+        openPositions.forEach((q) => {
+          if (Number.isFinite(q.stop)) cands.push({ kind: 'opstop', id: q.id, price: q.stop });
+          if (Number.isFinite(q.target)) cands.push({ kind: 'optarget', id: q.id, price: q.target });
+        });
+      }
       if (position && onPosition) {
         cands.push({ kind: 'stop', price: position.stop });
         cands.push({ kind: 'target', price: position.target });
+        // A pending order (limit, stop, stop limit) also has its entry, and a stop limit its trigger, to drag.
+        if (position.pending) cands.push({ kind: 'entry', price: position.entry });
+        if (position.pending && position.trigger != null) cands.push({ kind: 'trigger', price: position.trigger });
       }
       if (alertLine && onAlertLine) cands.push({ kind: 'alert', price: alertLine.price });
       let best = null; let bestD = Infinity;
@@ -468,8 +507,9 @@ function CandleChartPlot({
         if (d < bestD) { bestD = d; best = cd; }
       });
       if (best && bestD <= GRAB) {
-        const onGrip = ne.locationX >= boxRight - GRIP_W;
-        const G0 = { mode: 'hold', which: best.kind, armed: onGrip, px: t.pageX, py: t.pageY, d: null, p0: best.price, range: hi - lo, ph, timer: null };
+        const gripLeft = best.kind === 'entry' || best.kind === 'trigger' ? boxRight - GRIP_W - 66 : boxRight - GRIP_W;
+        const onGrip = ne.locationX >= gripLeft && ne.locationX <= (best.kind === 'entry' || best.kind === 'trigger' ? boxRight - 6 : 1e9);
+        const G0 = { mode: 'hold', which: best.kind, armed: onGrip, id: best.id, px: t.pageX, py: t.pageY, d: null, p0: best.price, range: hi - lo, ph, timer: null };
         if (onGrip) setActive(best.kind);
         else G0.timer = setTimeout(() => { if (g.current === G0) { G0.armed = true; setActive(best.kind); } }, HOLD_MS);
         g.current = G0;
@@ -520,10 +560,30 @@ function CandleChartPlot({
         onAlertLine && onAlertLine({ price: Number(Math.max(tickA, raw).toFixed(decimals)) });
         return;
       }
+      if (G.which === 'opstop' || G.which === 'optarget') {
+        const q = openPositions.find((x) => x.id === G.id);
+        if (!q) return;
+        const tk = Math.pow(10, -decimals);
+        const lg = q.dir === 'Long';
+        const isSl = G.which === 'opstop';
+        // The stop loss stays on the losing side of the entry, the take profit on the winning side.
+        const vv = (isSl ? lg : !lg) ? Math.min(raw, q.entry - tk) : Math.max(raw, q.entry + tk);
+        setOpDrag({ id: G.id, which: isSl ? 'stop' : 'target', price: Number(vv.toFixed(decimals)) });
+        G.last = { id: G.id, [isSl ? 'stop' : 'target']: Number(vv.toFixed(decimals)) };
+        return;
+      }
       const tick = Math.pow(10, -decimals);
       const long = position.dir === 'Long';
       let v = raw;
-      if (G.which === 'stop') v = long ? Math.min(raw, position.entry - tick) : Math.max(raw, position.entry + tick);
+      if (G.which === 'entry') {
+        // Between the stop loss and the take profit (and, for a stop limit, on the right side of its trigger).
+        const lo2 = long ? position.stop + tick : position.target + tick;
+        const hi2 = long ? position.target - tick : position.stop - tick;
+        v = Math.max(lo2, Math.min(hi2, raw));
+        if (position.trigger != null) v = long ? Math.min(v, position.trigger - tick) : Math.max(v, position.trigger + tick);
+      } else if (G.which === 'trigger') {
+        v = long ? Math.max(raw, position.entry + tick) : Math.min(raw, position.entry - tick);
+      } else if (G.which === 'stop') v = long ? Math.min(raw, position.entry - tick) : Math.max(raw, position.entry + tick);
       else v = long ? Math.max(raw, position.entry + tick) : Math.min(raw, position.entry - tick);
       onPosition && onPosition({ [G.which]: Number(v.toFixed(decimals)) });
       return;
@@ -571,6 +631,8 @@ function CandleChartPlot({
   const finish = (commit) => {
     const G = g.current;
     if (G && G.timer) clearTimeout(G.timer);
+    if (G && commit && G.last && onOpenPositionEdit) { const { id, ...patch } = G.last; onOpenPositionEdit(id, patch); }
+    setOpDrag(null);
     if (G && commit) {
       if ((G.mode === 'handle' || G.mode === 'move') && G.patch) onShapeEdit && onShapeEdit(G.orig.id, G.patch);
       else if (G.mode === 'pan' && G.moved < 8) onSelectShape && onSelectShape(G.tapId || null);
@@ -639,10 +701,11 @@ function CandleChartPlot({
 
   /* ---------- position (entry / stop loss / take profit) ---------- */
   const showPos = !!position && !hideDrawings && n > 0;
-  const posY = showPos ? { e: yAt(position.entry), s: yAt(position.stop), t: yAt(position.target) } : null;
+  const posY = showPos ? { e: yAt(position.entry), s: yAt(position.stop), t: yAt(position.target), r: position.trigger != null ? yAt(position.trigger) : null } : null;
   const posX = showPos ? xAt(n - 1) : 0;
   const posAxis = showPos ? [
     ...(P.sltp ? [{ key: 'tp', y: posY.t, price: position.target, fill: c.green }] : []),
+    ...(posY && posY.r != null ? [{ key: 'tr', y: posY.r, price: position.trigger, fill: c.blue }] : []),
     { key: 'en', y: posY.e, price: position.entry, fill: c.white },
     ...(P.sltp ? [{ key: 'sl', y: posY.s, price: position.stop, fill: c.red }] : []),
   ] : [];
@@ -800,6 +863,18 @@ function CandleChartPlot({
       }
       case 'text': {
         const t = String(s.text || 'Note');
+        if (s.analysis) {
+          // Analysis labels are small tags: centred on their candle, or ending at the point when align is 'right'.
+          const w = t.length * 5.6 + 12;
+          const x0 = s.align === 'right' ? ax - w : ax - w / 2;
+          body = (
+            <>
+              <Rect x={x0} y={ay - 9} width={w} height={18} rx={5} fill={c.bg} fillOpacity={0.85} stroke={sc} strokeWidth={1} />
+              <SvgText x={x0 + 6} y={ay + 3.5} fill={sc} fontSize={10} fontWeight="700">{t}</SvgText>
+            </>
+          );
+          break;
+        }
         const wt = t.length * 6.6 + 18;
         body = (
           <>
@@ -1096,14 +1171,48 @@ function CandleChartPlot({
                 <Line x1={0} x2={plotW} y1={askY} y2={askY} stroke={ASK_COLOR} strokeWidth={1} strokeDasharray="5 3" strokeOpacity={0.9} />
               ) : null}
 
-              {/* open positions on this market */}
-              {myPos.map((p) => {
+              {/* open positions on this market: a box that starts at the candle where the trade was taken and runs right,
+                  so it moves with the chart. Green when in profit, red when against you; it stops at the candle that hit
+                  the stop loss or take profit. */}
+              {myPos.map((p0) => {
+                const p = opDrag && opDrag.id === p0.id ? { ...p0, [opDrag.which]: opDrag.price } : p0;
+                const g = opGeom(p);
+                if (!g || g.xR < 0 || g.xL > plotW) return null;
                 const y = yAt(p.entry);
                 const col = p.dir === 'Long' ? upC : downC;
+                const hasBoth = Number.isFinite(p.stop) && Number.isFinite(p.target);
+                const yS = Number.isFinite(p.stop) ? yAt(p.stop) : y;
+                const yT = Number.isFinite(p.target) ? yAt(p.target) : y;
+                const hitSl = g.hit && g.hit.kind === 'sl'; const hitTp = g.hit && g.hit.kind === 'tp';
+                const win = hitTp || (!hitSl && g.inProfit);
+                const gOp = hitTp ? 0.42 : win ? 0.3 : 0.07;
+                const rOp = hitSl ? 0.42 : !win ? 0.3 : 0.07;
+                const x1 = Math.max(0, g.xL); const x2 = Math.min(plotW, g.xR); const w = Math.max(1, x2 - x1);
+                const dragSl = opDrag && opDrag.id === p.id && opDrag.which === 'stop';
+                const dragTp = opDrag && opDrag.id === p.id && opDrag.which === 'target';
                 return (
                   <React.Fragment key={`op${p.id}`}>
-                    <Line x1={0} x2={plotW} y1={y} y2={y} stroke={col} strokeWidth={1.25} strokeDasharray="8 4" strokeOpacity={0.9} />
-                    <SvgText x={60} y={y - 4} fill={col} fontSize={10} fontWeight="800">{`${p.dir === 'Long' ? 'BUY' : 'SELL'} ${p.size} @ ${fmt(p.entry)}`}</SvgText>
+                    {hasBoth ? (
+                      <>
+                        <Rect x={x1} y={Math.min(y, yT)} width={w} height={Math.max(1, Math.abs(yT - y))} fill={c.green} fillOpacity={gOp} />
+                        <Rect x={x1} y={Math.min(y, yS)} width={w} height={Math.max(1, Math.abs(yS - y))} fill={c.red} fillOpacity={rOp} />
+                      </>
+                    ) : null}
+                    <Line x1={x1} x2={x2} y1={y} y2={y} stroke={col} strokeWidth={1.5} strokeDasharray="8 4" strokeOpacity={0.95} />
+                    {Number.isFinite(p.stop) ? (
+                      <>
+                        <Line x1={x1} x2={x2} y1={yS} y2={yS} stroke={c.red} strokeWidth={dragSl ? 3 : hitSl ? 2.5 : 1.5} strokeDasharray={hitSl ? undefined : '3 4'} strokeOpacity={0.95} />
+                        <SvgText x={x2 - 6} y={yS + (yS > y ? -4 : 12)} fill={c.red} fontSize={10} fontWeight="800" textAnchor="end">{`${hitSl ? 'Stop loss hit' : 'SL'} ${fmt(p.stop)}${amtText(p, p.stop)}`}</SvgText>
+                      </>
+                    ) : null}
+                    {Number.isFinite(p.target) ? (
+                      <>
+                        <Line x1={x1} x2={x2} y1={yT} y2={yT} stroke={c.green} strokeWidth={dragTp ? 3 : hitTp ? 2.5 : 1.5} strokeDasharray={hitTp ? undefined : '3 4'} strokeOpacity={0.95} />
+                        <SvgText x={x2 - 6} y={yT + (yT > y ? -4 : 12)} fill={c.green} fontSize={10} fontWeight="800" textAnchor="end">{`${hitTp ? 'Take profit hit' : 'TP'} ${fmt(p.target)}${amtText(p, p.target)}`}</SvgText>
+                      </>
+                    ) : null}
+                    {g.hit ? <Line x1={x2} x2={x2} y1={y} y2={g.hit.kind === 'sl' ? yS : yT} stroke={c.white} strokeWidth={2} strokeOpacity={0.9} /> : null}
+                    {onPositionPress ? null : <SvgText x={x1 + 6} y={y - 4} fill={col} fontSize={10} fontWeight="800">{`${p.dir === 'Long' ? 'BUY' : 'SELL'} ${p.size} @ ${fmt(p.entry)}`}</SvgText>}
                   </React.Fragment>
                 );
               })}
@@ -1138,7 +1247,9 @@ function CandleChartPlot({
                     <Line x1={x0} x2={plotW} y1={posY.e} y2={posY.e} stroke={c.white} strokeWidth={1.5} />
                     <Line x1={x0} x2={plotW} y1={posY.s} y2={posY.s} stroke={c.red} strokeWidth={gripS ? 3 : 1.75} strokeDasharray="6 4" />
                     <Line x1={x0} x2={plotW} y1={posY.t} y2={posY.t} stroke={c.green} strokeWidth={gripT ? 3 : 1.75} strokeDasharray="6 4" />
-                    <SvgText x={x0 + 6} y={posY.e - 4} fill={c.text} fontSize={10} fontWeight="700">{`${position.dir === 'Long' ? 'BUY' : 'SELL'} ${fmt(position.entry)}`}</SvgText>
+                    <SvgText x={x0 + 6} y={posY.e - 4} fill={c.text} fontSize={10} fontWeight="700">{`${position.entryText || (position.dir === 'Long' ? 'BUY' : 'SELL')} ${fmt(position.entry)}`}</SvgText>
+                    {posY.r != null ? <Line x1={x0} x2={plotW} y1={posY.r} y2={posY.r} stroke={c.blue} strokeWidth={active === 'trigger' ? 3 : 1.5} strokeDasharray="3 4" /> : null}
+                    {posY.r != null ? <SvgText x={x0 + 6} y={posY.r - 4} fill={c.blue} fontSize={10} fontWeight="700">{`TRIGGER ${fmt(position.trigger)}`}</SvgText> : null}
                     {P.sltp ? <SvgText x={x0 + 6} y={slInside} fill={c.red} fontSize={11} fontWeight="800">{position.slText || 'SL'}</SvgText> : null}
                     {P.sltp ? <SvgText x={x0 + 6} y={tpInside} fill={c.green} fontSize={11} fontWeight="800">{position.tpText || 'TP'}</SvgText> : null}
                     {/* grips */}
@@ -1146,6 +1257,18 @@ function CandleChartPlot({
                     <SvgText x={gx + 30} y={posY.s + 4} fill={c.black} fontSize={10} fontWeight="800" textAnchor="middle">≡ SL</SvgText>
                     <Rect x={gx} y={posY.t - 10} width={60} height={20} rx={6} fill={c.green} fillOpacity={gripT ? 1 : 0.85} stroke={gripT ? c.white : 'none'} strokeWidth={1.5} />
                     <SvgText x={gx + 30} y={posY.t + 4} fill={c.black} fontSize={10} fontWeight="800" textAnchor="middle">≡ TP</SvgText>
+                    {position.pending ? (
+                      <>
+                        <Rect x={gx - 66} y={posY.e - 10} width={60} height={20} rx={6} fill={c.white} fillOpacity={active === 'entry' ? 1 : 0.88} stroke={active === 'entry' ? c.blue : 'none'} strokeWidth={1.5} />
+                        <SvgText x={gx - 36} y={posY.e + 4} fill={c.black} fontSize={10} fontWeight="800" textAnchor="middle">≡ ENTRY</SvgText>
+                        {posY.r != null ? (
+                          <>
+                            <Rect x={gx - 66} y={posY.r - 10} width={60} height={20} rx={6} fill={c.blue} fillOpacity={active === 'trigger' ? 1 : 0.88} stroke={active === 'trigger' ? c.white : 'none'} strokeWidth={1.5} />
+                            <SvgText x={gx - 36} y={posY.r + 4} fill="#FFFFFF" fontSize={10} fontWeight="800" textAnchor="middle">≡ TRIGGER</SvgText>
+                          </>
+                        ) : null}
+                      </>
+                    ) : null}
                   </>
                 );
               })() : null}
@@ -1330,6 +1453,29 @@ function CandleChartPlot({
               </Pressable>
             );
           })}
+
+          {/* tag on each open position's entry line: tap it to close the trade or move its stop loss and take profit */}
+          {onPositionPress && !interactive ? myPos.map((p) => {
+            const y = yAt(p.entry);
+            if (!inPlotY(y)) return null;
+            const col = p.dir === 'Long' ? upC : downC;
+            const pnl = Number(p.pnl);
+            return (
+              <Pressable
+                key={`optag${p.id}`}
+                onPress={() => onPositionPress(p)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={`${p.dir === 'Long' ? 'Buy' : 'Sell'} ${p.size} at ${fmt(p.entry)}. Tap to close or edit`}
+                style={({ pressed }) => [{ position: 'absolute', left: Math.max(6, Math.min(plotW - 120, ((opGeom(p) || {}).xL || 50) + 6)), top: y - 13, height: 26, paddingLeft: 10, paddingRight: 6, borderRadius: 13, backgroundColor: col, flexDirection: 'row', alignItems: 'center', gap: 6 }, pressed && { opacity: 0.75 }]}
+              >
+                <Text style={{ color: c.black, fontSize: 10.5, fontWeight: '800' }}>{`${p.dir === 'Long' ? 'BUY' : 'SELL'} ${p.size}${Number.isFinite(pnl) ? ` · ${pnl >= 0 ? '+' : '−'}$${Math.abs(pnl).toFixed(2)}` : ''}`}</Text>
+                <View style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: '#00000033', alignItems: 'center', justifyContent: 'center' }}>
+                  <Icon name="x" size={11} color={c.black} />
+                </View>
+              </Pressable>
+            );
+          }) : null}
 
           {/* drawing layer: only captures touches when a drawing tool is active */}
           {interactive ? (

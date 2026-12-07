@@ -4,6 +4,7 @@ import { colors as c } from '../../../theme/tokens';
 import { T, Icon } from '../../../components/ui';
 import { useVoiceInput } from '../hooks/useVoiceInput';
 import { MAX_FILE_MB } from '../attachments';
+import * as Clipboard from 'expo-clipboard';
 
 const MIN_H = 22; // one line of text
 const MAX_H = 132; // six lines, then the text scrolls inside the box
@@ -156,7 +157,7 @@ function MicBtn({ state, onPress, disabled }) {
  * Props: value, onChange, onSend, onStop, answering, files, onRemove(id), onPickPhoto, onTakePhoto, onPickFile,
  * onDropFiles(File[]) (web), onGrow, note, maxFiles, placeholder, voice (microphone button, on by default)
  */
-export default function Composer({ value, onChange, onSend, onStop, answering, files, onRemove, onPickPhoto, onTakePhoto, onPickFile, onDropFiles, onOpenFile, onGrow, note, maxFiles = 5, placeholder, voice = true }) {
+export default function Composer({ value, onChange, onSend, onStop, answering, files, onRemove, onPickPhoto, onTakePhoto, onPickFile, onPasteImage, onDropFiles, onOpenFile, onGrow, note, maxFiles = 5, placeholder, voice = true }) {
   const [focused, setFocused] = useState(false);
   const [voiceNote, setVoiceNote] = useState('');   // a short message about voice typing (permission, nothing heard...)
   const voiceNoteTimer = useRef(null);
@@ -172,6 +173,28 @@ export default function Composer({ value, onChange, onSend, onStop, answering, f
   const voiceMode = listening || transcribing;   // the box shows only the waveform, X and check
   useEffect(() => () => clearTimeout(voiceNoteTimer.current), []);
   const [drag, setDrag] = useState(false);
+  const [clipImg, setClipImg] = useState(false);   // the clipboard holds a picture (a screenshot, say)
+  const [boxKey, setBoxKey] = useState(0);         // bumped after a paste so the box drops the pasted styling
+  const [sel, setSel] = useState(undefined);
+  useEffect(() => {
+    if (WEB || !onPasteImage) return undefined;
+    let on = true;
+    const check = () => { Clipboard.hasImageAsync().then((v) => { if (on) setClipImg(!!v); }).catch(() => {}); };
+    check();
+    const t = setInterval(check, 1500);
+    return () => { on = false; clearInterval(t); };
+  }, [onPasteImage]);
+  const onText = (t) => {
+    // A paste adds many characters at once. Android keeps the copied text's colours and background, which hides it:
+    // rebuild the box so only the plain words stay.
+    if (!WEB && t.length - value.length > 1 && t.length > 1) {
+      onChange(t);
+      setSel({ start: t.length, end: t.length });
+      setBoxKey((k) => k + 1);
+      return;
+    }
+    onChange(t);
+  };
   const [h, setH] = useState(MIN_H);
   const dragCount = useRef(0);
 
@@ -252,8 +275,17 @@ export default function Composer({ value, onChange, onSend, onStop, answering, f
         {/* Layer 2: the text. It grows upward, the toolbar below stays put. */}
         <View style={{ paddingHorizontal: 16, paddingTop: files.length ? 10 : 14, paddingBottom: 4 }}>
           <TextInput
+            key={boxKey}
+            autoFocus={boxKey > 0}
+            selection={sel}
+            onSelectionChange={() => { if (sel) setTimeout(() => setSel(undefined), 50); }}
             value={value}
-            onChangeText={onChange}
+            onChangeText={onText}
+            onPaste={WEB ? (e) => {
+              const items = Array.from((e.clipboardData || e.nativeEvent?.clipboardData || {}).files || []);
+              const imgs = items.filter((f) => /^image\//.test(f.type));
+              if (imgs.length && onDropFiles) { e.preventDefault(); onDropFiles(imgs); }
+            } : undefined}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             onKeyPress={onKeyPress}
@@ -268,7 +300,8 @@ export default function Composer({ value, onChange, onSend, onStop, answering, f
             placeholderTextColor={c.faint}
             selectionColor={c.text}
             accessibilityLabel="Message the mentor"
-            style={[{ height: h, padding: 0, color: c.text, fontSize: 15, lineHeight: 22, textAlignVertical: 'top' }, WEB ? { outlineStyle: 'none', outlineWidth: 0 } : null]}
+            underlineColorAndroid="transparent"
+            style={[{ height: h, padding: 0, color: c.text, backgroundColor: 'transparent', fontSize: 15, lineHeight: 22, textAlignVertical: 'top' }, WEB ? { outlineStyle: 'none', outlineWidth: 0 } : null]}
           />
         </View>
 
@@ -276,6 +309,7 @@ export default function Composer({ value, onChange, onSend, onStop, answering, f
         <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingTop: 4, paddingBottom: 8, gap: 2 }}>
           <ToolBtn icon="paperclip" label="Attach a file" onPress={onPickFile} disabled={full} />
           <ToolBtn icon="image" label="Attach a photo" onPress={onPickPhoto} disabled={full} />
+          {clipImg && onPasteImage ? <ToolBtn icon="clipboard" label="Paste image from clipboard" onPress={() => { setClipImg(false); onPasteImage(); }} disabled={full} /> : null}
           {!WEB && onTakePhoto ? <ToolBtn icon="camera" label="Take a photo" onPress={onTakePhoto} disabled={full} /> : null}
           <View style={{ flex: 1 }} />
           {voiceNote || note ? <T v="caption" muted numberOfLines={1} style={{ marginRight: 8, flexShrink: 1 }}>{voiceNote || note}</T> : null}

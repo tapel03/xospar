@@ -5,7 +5,7 @@ import { Frame } from '../../../navigation/Frame';
 import { Screen, PageTitle, T, Card, Row, Badge, Button, Segmented, Field, Toggle, Sheet, Empty, Disclaimer } from '../../../components/ui';
 import { useStore } from '../../../app/store';
 
-// New accounts start as a Demo account with trading access, so the first orders can be tested safely.
+// New accounts start as a Demo account with trading access.
 const BLANK = { platform: 'MT5', nickname: '', login: '', server: '', password: '', mode: 'Master', accountType: 'Demo', suffix: '', save: true };
 const MODE_LABEL = { Investor: 'Read-only (investor)', Master: 'Can trade (master)' };
 const FS = { flexBasis: 'auto', flexGrow: 0 };
@@ -105,7 +105,7 @@ export default function ManageAccountsScreen({ route, navigation }) {
             </View>
             <Button small variant="secondary" icon="settings" label="Change" onPress={() => navigation.navigate('Main', { tab: 'settings', ts: Date.now() })} />
           </Row>
-          <Disclaimer>Use a master password so Edgeline can place the trades you confirm on that account. Use the investor password for read-only import. Test on a demo account first.</Disclaimer>
+          <Disclaimer>Use a master password so Edgeline can place the trades you confirm on that account. Use the investor password for read-only import. Start with a demo account.</Disclaimer>
         </Card>
 
         {accounts.length === 0 ? (
@@ -166,7 +166,7 @@ export default function ManageAccountsScreen({ route, navigation }) {
         <View style={{ gap: 8 }}>
           <T v="label">Account type</T>
           <Segmented options={['Demo', 'Live']} value={form.accountType} onChange={set('accountType')} />
-          <T v="caption" muted>{form.accountType === 'Demo' ? 'Practice money. Best for testing orders first.' : 'Real money. Orders sent here use your funds.'}</T>
+          <T v="caption" muted>{form.accountType === 'Demo' ? 'Practice money. No real funds are used.' : 'Real money. Orders sent here use your funds.'}</T>
         </View>
         <Field label="Account name (optional)" value={form.nickname} onChangeText={set('nickname')} placeholder="Main account" style={FS} />
         <Field label="Login (account number)" value={form.login} onChangeText={set('login')} placeholder="5012345" keyboardType="number-pad" style={FS} />

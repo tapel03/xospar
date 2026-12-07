@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, TextInput } from 'react-native';
+import { View, Text, TextInput } from 'react-native';
 import Svg, { Rect, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { colors as c, mono } from '../../theme/tokens';
 import { T, Row } from '.';
@@ -29,7 +29,7 @@ export function hexToHsv(hex) {
 }
 
 /** One draggable colour bar. Touch or drag anywhere on it. */
-function Slider({ id, value, onChange, stops, thumb }) {
+function Slider({ id, value, onChange, stops, thumb, edge = c.border }) {
   const [w, setW] = useState(0);
   const set = (e) => { if (w) onChange(Math.max(0, Math.min(1, e.nativeEvent.locationX / w))); };
   return (
@@ -42,7 +42,7 @@ function Slider({ id, value, onChange, stops, thumb }) {
       onResponderGrant={set}
       onResponderMove={set}
     >
-      <View pointerEvents="none" style={{ height: 14, borderRadius: 7, overflow: 'hidden', borderWidth: 1, borderColor: c.border }}>
+      <View pointerEvents="none" style={{ height: 14, borderRadius: 7, overflow: 'hidden', borderWidth: 1, borderColor: edge }}>
         {w ? (
           <Svg width={w} height={14}>
             <Defs>
@@ -68,7 +68,11 @@ const HUES = ['#FF0000', '#FFFF00', '#00FF00', '#00FFFF', '#0000FF', '#FF00FF', 
  * Full colour picker: hue, saturation and brightness sliders plus a hex box.
  * value is a hex string like "#44D681". onChange gets a hex string.
  */
-export default function ColorPicker({ value, onChange, idPrefix = 'cp' }) {
+export default function ColorPicker({ value, onChange, idPrefix = 'cp', white }) {
+  const ink = white ? '#0B0B0F' : c.text;
+  const mute = white ? '#6B7280' : c.muted;
+  const line = white ? '#E5E7EB' : c.border;
+  const Cap = ({ children, style }) => <Text style={[{ color: mute, fontSize: 12 }, style]}>{children}</Text>;
   const [hsv, setHsv] = useState(() => hexToHsv(value) || { h: 0.4, s: 0.7, v: 0.85 });
   const [txt, setTxt] = useState(String(value || '').toUpperCase());
 
@@ -97,9 +101,9 @@ export default function ColorPicker({ value, onChange, idPrefix = 'cp' }) {
   return (
     <View style={{ gap: 6 }}>
       <Row gap={12}>
-        <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: hex, borderWidth: 2, borderColor: c.borderStrong }} />
+        <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: hex, borderWidth: 2, borderColor: line }} />
         <View style={{ flex: 1, gap: 4 }}>
-          <T v="caption" muted>Hex colour</T>
+          <Cap>Hex colour</Cap>
           <TextInput
             value={txt}
             onChangeText={typed}
@@ -107,18 +111,18 @@ export default function ColorPicker({ value, onChange, idPrefix = 'cp' }) {
             autoCorrect={false}
             maxLength={7}
             placeholder="#44D681"
-            placeholderTextColor={c.faint}
+            placeholderTextColor={white ? '#A8A8B0' : c.faint}
             accessibilityLabel="Hex colour"
-            style={{ height: 40, borderWidth: 1, borderColor: c.border, borderRadius: 10, paddingHorizontal: 12, color: c.text, backgroundColor: c.elevated, fontFamily: mono, fontSize: 14 }}
+            style={{ height: 40, borderWidth: 1, borderColor: line, borderRadius: 10, paddingHorizontal: 12, color: ink, backgroundColor: white ? '#FFFFFF' : c.elevated, fontFamily: mono, fontSize: 14 }}
           />
         </View>
       </Row>
-      <T v="caption" muted style={{ marginTop: 6 }}>Hue</T>
-      <Slider id={`${idPrefix}h`} value={hsv.h} onChange={(h) => push({ ...hsv, h })} stops={HUES} thumb={hsvToHex(hsv.h, 1, 1)} />
-      <T v="caption" muted>Saturation</T>
-      <Slider id={`${idPrefix}s`} value={hsv.s} onChange={(s) => push({ ...hsv, s })} stops={[hsvToHex(hsv.h, 0, hsv.v), hsvToHex(hsv.h, 1, hsv.v)]} thumb={hex} />
-      <T v="caption" muted>Brightness</T>
-      <Slider id={`${idPrefix}v`} value={hsv.v} onChange={(v) => push({ ...hsv, v })} stops={['#000000', hsvToHex(hsv.h, hsv.s, 1)]} thumb={hex} />
+      <Cap style={{ marginTop: 6 }}>Hue</Cap>
+      <Slider id={`${idPrefix}h`} value={hsv.h} onChange={(h) => push({ ...hsv, h })} stops={HUES} thumb={hsvToHex(hsv.h, 1, 1)} edge={line} />
+      <Cap>Saturation</Cap>
+      <Slider id={`${idPrefix}s`} value={hsv.s} onChange={(s) => push({ ...hsv, s })} stops={[hsvToHex(hsv.h, 0, hsv.v), hsvToHex(hsv.h, 1, hsv.v)]} thumb={hex} edge={line} />
+      <Cap>Brightness</Cap>
+      <Slider id={`${idPrefix}v`} value={hsv.v} onChange={(v) => push({ ...hsv, v })} stops={['#000000', hsvToHex(hsv.h, hsv.s, 1)]} thumb={hex} edge={line} />
     </View>
   );
 }

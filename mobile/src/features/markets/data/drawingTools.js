@@ -1,7 +1,7 @@
 // Every drawing tool in one place: [id, label, feather icon]. Used by the rail, the Drawings sheet and the object menu.
 export const TOOL_GROUPS = [
   { id: 'cursor', icon: 'mouse-pointer', label: 'Cursors', tools: [['cursor', 'Cursor', 'mouse-pointer'], ['crosshair', 'Crosshair', 'crosshair']] },
-  { id: 'lines', icon: 'minus', label: 'Trend lines', tools: [['trend', 'Trend line', 'trending-up'], ['ray', 'Ray', 'arrow-up-right'], ['ext', 'Extended line', 'maximize-2'], ['hline', 'Horizontal line', 'minus'], ['hray', 'Horizontal ray', 'arrow-right'], ['vline', 'Vertical line', 'more-vertical'], ['path', 'Path', 'corner-up-right']] },
+  { id: 'lines', icon: 'minus', label: 'Trend lines', tools: [['trend', 'Trend line', 'corner-up-right'], ['ray', 'Ray', 'arrow-up-right'], ['ext', 'Extended line', 'maximize-2'], ['hline', 'Horizontal line', 'minus'], ['hray', 'Horizontal ray', 'arrow-right'], ['vline', 'Vertical line', 'more-vertical'], ['path', 'Path', 'trending-up']] },
   { id: 'channels', icon: 'menu', label: 'Channels', tools: [['parallel', 'Parallel channel', 'menu'], ['regression', 'Regression channel', 'bar-chart']] },
   { id: 'shapes', icon: 'square', label: 'Shapes', tools: [['rect', 'Rectangle', 'square'], ['triangle', 'Triangle', 'triangle'], ['ellipse', 'Circle', 'circle'], ['brush', 'Brush', 'edit-3'], ['arrow', 'Arrow', 'arrow-up-right']] },
   { id: 'text', icon: 'type', label: 'Annotation', tools: [['text', 'Text', 'type']] },

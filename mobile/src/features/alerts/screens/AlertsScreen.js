@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { colors as c } from '../../../theme/tokens';
@@ -8,6 +8,7 @@ import AlertItem from '../components/AlertItem';
 import CreateAlertSheet from '../components/CreateAlertSheet';
 import KeepDeletedPicker from '../components/KeepDeletedPicker';
 import { useStore, daysLeft } from '../../../app/store';
+import { stopSound } from '../../../services/alertSound';
 
 const TABS = ['Active', 'Triggered', 'Paused', 'Expired', 'Deleted'];
 const WHO = ['All', 'My alerts', 'AI alerts'];
@@ -21,6 +22,7 @@ export default function AlertsScreen() {
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState(null);
   const [filterOpen, setFilterOpen] = useState(false);
+  useEffect(() => { stopSound(); }, []); // opening the list means you have seen it
   const trashed = tab === 'Deleted';
   const whoOk = (a) => who === 'All' || (who === 'My alerts' ? a.type === 'my' : a.type === 'ai');
   const list = trashed ? deletedAlerts.filter(whoOk) : alerts.filter((a) => a.status === tab.toLowerCase() && whoOk(a));

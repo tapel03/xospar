@@ -4,6 +4,7 @@ import { useNavigation } from '@react-navigation/native';
 import { colors as c } from '../../../theme/tokens';
 import { Screen, T, Card, Row, Icon, SectionHeader, Disclaimer, money, useLayout } from '../../../components/ui';
 import { ImpactBadge } from '../../../components/domain';
+import PositionSheet from '../../../components/sheet/PositionSheet';
 import { assets } from '../../../data/assets';
 import { useMarketNews } from '../../news/hooks/useMarketNews';
 import { useEconomicCalendar } from '../../calendar/hooks/useEconomicCalendar';
@@ -107,7 +108,7 @@ function StatCard({ icon, label, value, sub, tone, basis, inverted }) {
  * One open trade in the "Open trades" card. The bottom border uses the page background colour,
  * so the rows look separated by a gap that blends into the background.
  */
-function OpenTradeRow({ p, onPress }) {
+function OpenTradeRow({ p, onPress, onManage }) {
   const up = p.pnl >= 0;
   const long = p.dir === 'Long';
   const name = p.sym || String(p.asset || '').replace('/', '');
@@ -131,6 +132,16 @@ function OpenTradeRow({ p, onPress }) {
         <T mono bold style={{ color: col }}>{money(p.pnl)}</T>
         <T v="caption" muted>Now {Number(p.price).toFixed(dec)}</T>
       </View>
+      {/* Plain X at the end of the row: opens the sheet to close the trade or move its stop loss and take profit */}
+      <Pressable
+        onPress={onManage}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={`Close or edit ${name}`}
+        style={({ pressed }) => [{ width: 30, height: 30, alignItems: 'center', justifyContent: 'center' }, pressed && { opacity: 0.5 }]}
+      >
+        <Icon name="x" size={20} color={c.muted} />
+      </Pressable>
     </Pressable>
   );
 }
@@ -181,6 +192,8 @@ export default function OverviewScreen({ go }) {
   const { news } = useMarketNews();
   const { upcoming: upcomingEvents } = useEconomicCalendar();
   const mood = useMood();
+  const [manageId, setManageId] = useState(null); // open position being closed or edited
+  const managed = positions.find((x) => x.id === manageId) || null;
 
   const name = profile.displayName || profile.name || 'Trader';
   const now = new Date();
@@ -277,7 +290,7 @@ export default function OverviewScreen({ go }) {
           <SectionHeader title="Open trades" action={inTrade ? 'Journal' : undefined} onAction={() => go('journal')} />
           <Card pad={0} style={{ borderRadius: R }}>
             {inTrade
-              ? positions.map((p) => <OpenTradeRow key={p.id} p={p} onPress={openChart(p)} />)
+              ? positions.map((p) => <OpenTradeRow key={p.id} p={p} onPress={openChart(p)} onManage={() => setManageId(p.id)} />)
               : <View style={{ padding: 16 }}><T v="small" muted>You are not in a trade right now.</T></View>}
           </Card>
         </View>
@@ -334,6 +347,8 @@ export default function OverviewScreen({ go }) {
         <T v="caption" muted>Edgeline · Trade with your edge. Learn from every trade.</T>
         <Disclaimer style={{ marginTop: 0 }}>Analysis and scenarios for education, not financial advice. {sync.status === 'live' ? 'Balances come from your journal.' : 'Offline: showing your last saved values.'}</Disclaimer>
       </View>
+
+      <PositionSheet position={managed} onClose={() => setManageId(null)} />
     </Screen>
   );
 }

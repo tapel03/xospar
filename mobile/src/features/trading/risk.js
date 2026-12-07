@@ -35,6 +35,34 @@ export const vpu = (a, ref) => valuePerUnit(a.sym, a.cat, Number.isFinite(a.pric
 export const sizeDec = (a) => (a.cat === 'Stocks' ? 0 : a.cat === 'Indices' ? 1 : a.cat === 'Crypto' ? 3 : 2);
 export const sizeUnit = (a) => (a.cat === 'Stocks' ? 'shares' : a.cat === 'Indices' ? 'contracts' : a.cat === 'Crypto' ? 'units' : 'lots');
 
+/**
+ * Order size rules for a market, the same three numbers a MetaTrader symbol has: smallest volume, volume step, largest volume.
+ * When a broker account is connected these come from the symbol; until then these defaults apply.
+ */
+export const lotSpec = (a) => {
+  const d = sizeDec(a);
+  const step = Math.pow(10, -d);
+  return { min: step, step, max: a.cat === 'Stocks' ? 100000 : a.cat === 'Indices' ? 1000 : a.cat === 'Crypto' ? 1000 : 100 };
+};
+/** Rounds a volume to the market's step and keeps it between the smallest and largest volume. Returns a number. */
+export const normalizeVolume = (a, v) => {
+  const { min, step, max } = lotSpec(a);
+  const n = Number(v);
+  if (!isFinite(n) || n <= 0) return 0;
+  const r = Math.round(n / step) * step;
+  return Number(Math.min(max, Math.max(min, r)).toFixed(sizeDec(a)));
+};
+/** Margin needed to hold `size` at `price` with the account leverage (1:leverage), in dollars. */
+export const marginRequired = (a, size, price, leverage) => {
+  const lev = Number(leverage) > 0 ? Number(leverage) : 100;
+  const s = Number(size);
+  const px = Number(price);
+  if (!(s > 0) || !(px > 0)) return 0;
+  return (s * vpu(a, px) * px) / lev;
+};
+/** Profit (positive) or loss (negative) in dollars if price is at `level` for a position of `size` opened at `entry`. */
+export const amountAt = (a, dir, entry, level, size) => (dir === 'Long' ? level - entry : entry - level) * Number(size) * vpu(a, entry);
+
 export const usd = (v) => `$${Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /**

@@ -30,14 +30,19 @@ export function registerRoutes(app, ctx) {
   app.get('/v1/quotes', async (req) => {
     const syms = String(req.query.syms || '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 60);
     let quotes = bus.getMany(syms);
-    const have = new Set(quotes.map((q) => q.sym));
-    const missing = ASSETS.filter((a) => syms.includes(a.sym) && !have.has(a.sym) && a.quote && providers[a.quote.provider]?.fetchQuotes && providers[a.quote.provider].enabled);
-    const byProvider = {};
-    for (const a of missing) (byProvider[a.quote.provider] ||= []).push(a.quote.symbol);
-    await Promise.all(Object.entries(byProvider).map(async ([provider, list]) => {
-      try { for (const q of await providers[provider].fetchQuotes(list)) { const n = normalizeQuote(provider, q); if (n) bus.publish(n); } }
-      catch (err) { logger.warn(`quotes ${provider}: ${err.message}`); }
-    }));
+    // One-off fetch for anything not on the bus yet: the asset's own provider first, then its backup (Twelve Data
+    // for the assets Biquote serves), so a Biquote outage does not leave the list empty.
+    const fetchFrom = async (pick) => {
+      const todo = ASSETS.filter((a) => syms.includes(a.sym) && !bus.get(a.sym) && pick(a) && providers[pick(a).provider]?.fetchQuotes && providers[pick(a).provider].enabled);
+      const byProvider = {};
+      for (const a of todo) (byProvider[pick(a).provider] ||= []).push(pick(a).symbol);
+      await Promise.all(Object.entries(byProvider).map(async ([provider, list]) => {
+        try { for (const q of await providers[provider].fetchQuotes(list)) { const n = normalizeQuote(provider, q); if (n) bus.publish(n); } }
+        catch (err) { logger.warn(`quotes ${provider}: ${err.message}`); }
+      }));
+    };
+    await fetchFrom((a) => a.quote);
+    await fetchFrom((a) => a.quoteFallback);
     quotes = bus.getMany(syms);
     return { quotes, missing: syms.filter((s) => !bus.get(s)) };
   });
