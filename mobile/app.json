@@ -19,7 +19,7 @@
     ],
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.edgeline.app",
+      "bundleIdentifier": "com.xospar.app",
       "icon": "./assets/icon.png"
     },
     "web": {
@@ -29,7 +29,7 @@
     "runtimeVersion": "1.0.0",
     "android": {
       "edgeToEdgeEnabled": true,
-      "package": "com.edgeline.app",
+      "package": "com.xospar.app",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#000000"
