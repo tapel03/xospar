@@ -4,6 +4,9 @@
       "eas": {
         "projectId": "9a0226e9-fc41-408f-8701-30822f1225a9"
       }
+    },
+    "android": {
+      "package": "com.tapel03.edgeline"
     }
   }
 }
